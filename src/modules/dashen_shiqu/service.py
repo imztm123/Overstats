@@ -1372,7 +1372,8 @@ class ShiquModule:
             print(
                 "[diag][shiqu] 警告：候选池有竞技对局，但详情阶段没有一场被判定为竞技，"
                 f"详情 gameMode 样例={detail_samples}"
-            )        return details
+            )
+        return details
 
     async def _enrich_teammate_details(self, details: List[dict], customer_token: str) -> None:
         """并发补齐队友多英雄 heroList。
