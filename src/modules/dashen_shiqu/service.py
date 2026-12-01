@@ -189,6 +189,32 @@ _VERDICT_BY_LABEL = {label: rule for rule in _VERDICT_RULES for label in rule["l
 
 _PRESET_MODES = {"SportPreset", "LeisurePreset", "Sport6v6", "Leisure6v6"}
 
+# 上游 gameMode 命名并不统一（sport / IT_RANKED / SportPreset / Leisure6v6 / SportFight …），
+# 用固定集合做等值比较会把竞技变体静默丢掉，这里改成按子串归类。
+# 注意顺序：SportFight / LeisureFight 里同样含 sport、leisure 子串，必须先判角斗。
+_FIGHT_MODE_FLAGS = ("fight", "stadium", "brawl")
+_SPORT_MODE_FLAGS = ("sport", "competitive", "rank", "ranked")
+_LEISURE_MODE_FLAGS = ("leisure", "quick", "casual")
+
+
+def _normalize_mode_text(value: Any) -> str:
+    return re.sub(r"[\s_\-]+", "", str(value or "")).strip().lower()
+
+
+def _classify_game_mode(value: Any) -> str:
+    """把 gameMode 归类为 fight / sport / leisure，无法识别返回空串。"""
+    text = _normalize_mode_text(value)
+    if not text:
+        return ""
+    if any(flag in text for flag in _FIGHT_MODE_FLAGS):
+        return "fight"
+    if any(flag in text for flag in _SPORT_MODE_FLAGS):
+        return "sport"
+    if any(flag in text for flag in _LEISURE_MODE_FLAGS):
+        return "leisure"
+    return ""
+
+
 
 # ── 结构化结果解析 ──
 
@@ -1178,8 +1204,16 @@ class ShiquModule:
         self.match_module = dashen_match_module
 
     def _is_preset_mode(self, root: dict, source: Optional[dict] = None) -> bool:
-        game_mode = str(root.get("gameMode") or (source or {}).get("gameMode") or "").strip()
-        return game_mode in _PRESET_MODES
+        """竞技/快速（含预设职责、6v6）算有效对局；角斗领域与无法识别的模式一律排除。
+
+        与 dashen_match.service._is_competitive_match 的子串判定保持一致，避免同一份数据
+        在"是否竞技"这件事上出现两套互相矛盾的结论。
+        """
+        for value in ((root or {}).get("gameMode"), (source or {}).get("gameMode")):
+            kind = _classify_game_mode(value)
+            if kind:
+                return kind in ("sport", "leisure")
+        return False
 
     async def _collect_preset_details(
         self, customer_token: str, entries: List[dict], match_count: int
@@ -1218,7 +1252,37 @@ class ShiquModule:
 
         # 削峰：最多只提交 match_count*3 条，避免网络抖动期一次性扇出全部
         # entries（可达 100 条）→ 放大 ConnectTimeout 与 60s 冻号雪崩。
-        entries_iter = entries if len(entries) <= match_count * 3 else entries[: match_count * 3]
+        # 候选池按模式均衡取样：近期快速连打时，纯按时间排序会把竞技挤出 match_count*3 的窗口，
+        # 结果就是"只分析快速"。先给两边各自留一半名额，任何一方不足再由另一方补齐，
+        # 最后仍按时间倒序（entries 本身已有序）送进详情抓取。
+        def _bucket(entry: Any) -> str:
+            if not isinstance(entry, dict):
+                return "other"
+            return _classify_game_mode(entry.get("gameMode")) or "other"
+
+        cap = match_count * 3
+        if len(entries) <= cap:
+            entries_iter = entries
+        else:
+            sport_entries = [e for e in entries if _bucket(e) == "sport"]
+            leisure_entries = [e for e in entries if _bucket(e) == "leisure"]
+            half = max(1, cap // 2)
+            picked = sport_entries[:half] + leisure_entries[:half]
+            room = cap - len(picked)
+            if room > 0:
+                extra = sport_entries[len(sport_entries[:half]): len(sport_entries[:half]) + room]
+                picked += extra
+                room = cap - len(picked)
+                if room > 0:
+                    extra = leisure_entries[len(leisure_entries[:half]): len(leisure_entries[:half]) + room]
+                    picked += extra
+                    room = cap - len(picked)
+                if room > 0:
+                    used = {id(e) for e in picked}
+                    picked += [e for e in entries if id(e) not in used][:room]
+            chosen = {id(e) for e in picked}
+            entries_iter = [e for e in entries if id(e) in chosen][:cap]
+
         results = await asyncio.gather(
             *(_fetch_one(e) for e in entries_iter), return_exceptions=True
         )
@@ -1228,16 +1292,33 @@ class ShiquModule:
                 details.append(r)
                 if len(details) >= match_count:
                     break
-        # 模式分布留痕：每局都统计并固定打一行，便于排查「只分析快速」这类问题。
-        # 候选池记录的是列表阶段拿到的条数（含未通过预设过滤的角斗/其他模式）。
-        _mode_count: dict = {}
+
+        # 诊断输出：统一用 print 落 stdout（run.py 未配置 logging，logger.info 不会进日志文件）。
+        pool_kind: Dict[str, int] = {"sport": 0, "leisure": 0, "fight": 0, "other": 0}
+        pool_raw: Dict[str, int] = {}
+        for e in entries:
+            pool_kind[_bucket(e)] = pool_kind.get(_bucket(e), 0) + 1
+            raw = str((e or {}).get("gameMode") or "?") if isinstance(e, dict) else "?"
+            pool_raw[raw] = pool_raw.get(raw, 0) + 1
+        detail_modes: Dict[str, int] = {}
+        detail_samples: List[str] = []
         for d in details:
-            _gm = str(((d.get("detail", {}) or {}).get("data") or {}).get("gameMode") or "?")
-            _mode_count[_gm] = _mode_count.get(_gm, 0) + 1
-        logger.info(
-            f"[shiqu] 取到 {len(details)}/{match_count} 场预设对局，模式分布={_mode_count}，"
-            f"候选池={len(entries)} 条"
+            gm = str(((d.get("detail", {}) or {}).get("data") or {}).get("gameMode") or "?")
+            detail_modes[gm] = detail_modes.get(gm, 0) + 1
+            if len(detail_samples) < 3 and gm not in detail_samples:
+                detail_samples.append(gm)
+        print(
+            f"[diag][shiqu] match_count={match_count} 候选池={len(entries)} 取样={len(entries_iter)} "
+            f"池分类={pool_kind} 池原始mode={pool_raw} 详情={len(details)} 详情mode={detail_modes} "
+            f"详情mode样例={detail_samples}"
         )
+        if pool_kind.get("sport", 0) and not any(
+            _classify_game_mode(k) == "sport" for k in detail_modes
+        ):
+            print(
+                "[diag][shiqu] 警告：候选池里有竞技对局，但详情阶段没有任何一场被判定为竞技，"
+                f"详情 gameMode 样例={detail_samples}（请检查这些取值是否落在判定规则内）"
+            )
         return details
 
     async def _enrich_teammate_details(self, details: List[dict], customer_token: str) -> None:

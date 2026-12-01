@@ -46,8 +46,58 @@ class DashenMatchDetail:
     source_match: Dict[str, Any] = field(default_factory=dict)
 
 
+_LIVE_SEASON_HINT = 0
+_SEASON_KEYS = ("season", "seasonId", "matchSeason", "currentSeason")
+
+
+def _note_live_season(value: Any) -> None:
+    """用上游实际返回的赛季号校正写死的 DASHEN_CURRENT_SEASON。
+
+    配置写 24、线上已 25 时，get_recent_dashen_seasons() 会去请求 24，拿回一整批旧赛季对局
+    （现象就是"数据明显偏旧"）。这里一旦观察到更大的赛季号就记下来，后续按新赛季请求。
+    """
+    global _LIVE_SEASON_HINT
+    try:
+        season = int(value)
+    except (TypeError, ValueError):
+        return
+    if season <= 0 or season > 99 or season <= _LIVE_SEASON_HINT:
+        return
+    configured = int(get_dashen_current_season())
+    if season <= configured:
+        return
+    _LIVE_SEASON_HINT = season
+    print(
+        f"[overstats] 上游赛季比配置更新：configured={configured} observed={season}，"
+        f"已改用 {season} 请求对局列表"
+    )
+
+
+def _collect_season_hint(payloads: Sequence[Dict[str, Any]]) -> int:
+    """从列表响应里挑出最大的赛季号（只看常见字段名，取不到返回 0）。"""
+    best = 0
+    for payload in payloads or []:
+        if not isinstance(payload, dict):
+            continue
+        candidates = [payload.get(key) for key in _SEASON_KEYS]
+        data = payload.get("data")
+        if isinstance(data, dict):
+            candidates.extend(data.get(key) for key in _SEASON_KEYS)
+        for match in extract_match_entries(payload, "matchList", "recentMatchList")[:5]:
+            candidates.extend(match.get(key) for key in ("season", "seasonId", "matchSeason"))
+        for value in candidates:
+            try:
+                season = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 < season <= 99:
+                best = max(best, season)
+    return best
+
+
 def get_live_dashen_season(now: Optional[dt.datetime] = None) -> int:
-    return int(get_dashen_current_season())
+    configured = int(get_dashen_current_season())
+    return max(configured, _LIVE_SEASON_HINT) if _LIVE_SEASON_HINT else configured
 
 
 def get_recent_dashen_seasons(current_season: Optional[int] = None, include_previous: bool = True) -> List[int]:
@@ -87,11 +137,38 @@ def extract_match_entries(payload: Any, *preferred_keys: str) -> List[Dict[str, 
     return []
 
 
+_BEGIN_TS_KEYS = ("beginTs", "beginTime", "startTime", "matchBeginTs", "startTs", "timestamp")
+
+
 def _match_begin_ts(match: Dict[str, Any]) -> int:
-    try:
-        return int(match.get("beginTs") or 0)
-    except (TypeError, ValueError):
+    """对局开始时间（秒）。
+
+    上游不同接口的时间字段名并不统一，解析失败就会被当成 0 沉到列表末尾，
+    再被"取前 N 条"截掉。这里兼容常见字段名、毫秒时间戳和常见日期字符串。
+    """
+    if not isinstance(match, dict):
         return 0
+    for key in _BEGIN_TS_KEYS:
+        raw = match.get(key)
+        if raw in (None, ""):
+            continue
+        value = 0.0
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            text = str(raw).strip()
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+                try:
+                    value = dt.datetime.strptime(text[:19], fmt).timestamp()
+                    break
+                except ValueError:
+                    continue
+        if value <= 0:
+            continue
+        if value > 1e12:  # 毫秒时间戳
+            value /= 1000.0
+        return int(value)
+    return 0
 
 
 def count_unique_match_entries(entries: Sequence[Dict[str, Any]]) -> int:
@@ -236,9 +313,15 @@ class DashenMatchRequests:
             return await self._search_matches(query, seasons, max(1, min(20, int(query.target_count))), filters)
         seasons = list(query.seasons or get_recent_dashen_seasons(include_previous=query.include_previous_season))
         matches: List[Dict[str, Any]] = []
+        newest_season = seasons[0] if seasons else None
         for logical_season in seasons:
             season_matches: List[Dict[str, Any]] = []
-            for request_season in iter_dashen_season_request_values(logical_season):
+            request_values = list(iter_dashen_season_request_values(logical_season))
+            # 最新赛季先让服务端按"当前赛季"返回（不带 season 参数），
+            # 避免配置里写死的赛季号把真实赛季跳过、只拿到旧数据。
+            if logical_season == newest_season and None not in request_values:
+                request_values.insert(0, None)
+            for request_season in request_values:
                 payloads = await self._fetch_recent_payloads(
                     query.customer_token,
                     request_season,
@@ -431,24 +514,33 @@ class DashenMatchRequests:
         *,
         include_fight: bool,
     ) -> List[Dict[str, Any]]:
-        # 快速 / 竞技都要取第 1、2 页：原来只取 page=2，场次少的模式（通常是竞技）
-        # 第 2 页直接为空，调用方就只剩另一个模式的数据（典型症状：判定书只分析快速）。
-        request_specs: List[tuple[Any, Optional[str]]] = [
-            (lambda: self.api_client.query_count_info(customer_token, "leisure", season=season), None),
-            (lambda: self.api_client.query_count_info(customer_token, "sport", season=season), None),
+        # 大神列表接口的页码以 0 为最新一页：之前只取 page=2，等于从第 3 页开始，
+        # 最新对局全丢、场次少的竞技模式直接返回空。这里统一取 0/1/2，靠 matchId 去重。
+        request_specs: List[tuple[Any, Optional[str], str]] = [
+            (
+                lambda: self.api_client.query_count_info(customer_token, "leisure", season=season),
+                None,
+                "countinfo:leisure",
+            ),
+            (
+                lambda: self.api_client.query_count_info(customer_token, "sport", season=season),
+                None,
+                "countinfo:sport",
+            ),
         ]
         for _mode in ("leisure", "sport"):
-            for _page in (1, 2):
+            for _page in (0, 1, 2):
                 request_specs.append(
                     (
                         lambda _m=_mode, _p=_page: self.api_client.query_match_list(
                             customer_token, _m, page=_p, season=season
                         ),
-                        None,
+                        _mode,
+                        f"list:{_mode}#page{_page}",
                     )
                 )
         if include_fight:
-            for page in (1, 2):
+            for page in (0, 1):
                 for game_mode in DEFAULT_FIGHT_MODES:
                     request_specs.append(
                         (
@@ -459,6 +551,7 @@ class DashenMatchRequests:
                                 season=season,
                             ),
                             game_mode,
+                            f"fight:{game_mode}#page{page}",
                         )
                     )
 
@@ -475,17 +568,33 @@ class DashenMatchRequests:
                     await asyncio.sleep(0.15 * (attempt + 1))
             return last_result
 
-        results = await asyncio.gather(*(fetch_one(factory) for factory, _ in request_specs), return_exceptions=True)
+        results = await asyncio.gather(
+            *(fetch_one(factory) for factory, _, _ in request_specs), return_exceptions=True
+        )
         payloads: List[Dict[str, Any]] = []
-        for (result, (_, game_mode)) in zip(results, request_specs):
+        for result, (_, stamp_mode, label) in zip(results, request_specs):
             if isinstance(result, Exception) or not isinstance(result, dict):
+                print(f"[diag][fetch] season={season} {label} -> {type(result).__name__}")
                 continue
-            if result.get("code") != 0:
+            code = result.get("code")
+            entries = extract_match_entries(result, "matchList", "recentMatchList")
+            # 列表接口不保证每条都带 gameMode，补一个模式标记，供候选池分摊与排查使用。
+            if stamp_mode:
+                for match in entries:
+                    match.setdefault("gameMode", stamp_mode)
+            first_ts = _match_begin_ts(entries[0]) if entries else 0
+            if label.startswith("countinfo"):
+                keys = sorted(str(key) for key in result.keys())[:15]
+                print(f"[diag][countinfo] season={season} {label} code={code} keys={keys} entries={len(entries)}")
+            print(
+                f"[diag][fetch] season={season} {label} code={code} "
+                f"entries={len(entries)} first_beginTs={first_ts}"
+            )
+            if code != 0:
                 continue
-            if game_mode:
-                for match in extract_match_entries(result, "matchList", "recentMatchList"):
-                    match["gameMode"] = game_mode
             payloads.append(result)
+
+        _note_live_season(_collect_season_hint(payloads))
         return payloads
 
     async def _fetch_history_for_modes(
