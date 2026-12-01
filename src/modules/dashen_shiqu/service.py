@@ -194,7 +194,8 @@ _PRESET_MODES = {"SportPreset", "LeisurePreset", "Sport6v6", "Leisure6v6"}
 # 注意顺序：SportFight / LeisureFight 里同样含 sport、leisure 子串，必须先判角斗。
 _FIGHT_MODE_FLAGS = ("fight", "stadium", "brawl")
 _SPORT_MODE_FLAGS = ("sport", "competitive", "rank", "ranked")
-_LEISURE_MODE_FLAGS = ("leisure", "quick", "casual")
+# unranked 里含 "rank"，所以休闲关键词必须先于竞技判断，否则 Unranked 会被当成竞技。
+_LEISURE_MODE_FLAGS = ("leisure", "quick", "casual", "unranked")
 
 
 def _normalize_mode_text(value: Any) -> str:
@@ -202,16 +203,21 @@ def _normalize_mode_text(value: Any) -> str:
 
 
 def _classify_game_mode(value: Any) -> str:
-    """把 gameMode 归类为 fight / sport / leisure，无法识别返回空串。"""
+    """把 gameMode 归类为 fight / sport / leisure，无法识别返回空串。
+
+    判定顺序：角斗 → 休闲/快速 → 竞技。
+    - 角斗优先：SportFight / LeisureFight 同时含 sport、leisure 子串；
+    - 休闲优先于竞技：Unranked 含 "rank"，不能在竞技分支先命中。
+    """
     text = _normalize_mode_text(value)
     if not text:
         return ""
     if any(flag in text for flag in _FIGHT_MODE_FLAGS):
         return "fight"
-    if any(flag in text for flag in _SPORT_MODE_FLAGS):
-        return "sport"
     if any(flag in text for flag in _LEISURE_MODE_FLAGS):
         return "leisure"
+    if any(flag in text for flag in _SPORT_MODE_FLAGS):
+        return "sport"
     return ""
 
 
@@ -1215,6 +1221,37 @@ class ShiquModule:
         return "-".join(f"{k}{counts[k]}" for k in sorted(counts))
 
     @staticmethod
+    def _cache_key_ids(entries: Sequence[dict], match_count: int) -> List[str]:
+        """缓存键用的 matchId 列表：竞技/快速各取一半，不足再由另一方补齐。
+
+        只取原始列表前 match_count 条时，新打的竞技局可能根本进不了键，
+        导致旧缓存一直被命中；按模式各取一半后，任一模式出现新对局都会改变 key。
+        """
+        def _mid(entry: Any) -> str:
+            return str((entry or {}).get("matchId") or "").strip() if isinstance(entry, dict) else ""
+
+        half = max(1, match_count // 2)
+        sport_ids = [
+            _mid(e) for e in entries
+            if _classify_game_mode((e or {}).get("gameMode") if isinstance(e, dict) else "") == "sport"
+        ]
+        leisure_ids = [
+            _mid(e) for e in entries
+            if _classify_game_mode((e or {}).get("gameMode") if isinstance(e, dict) else "") == "leisure"
+        ]
+        picked = (sport_ids[:half] + leisure_ids[:half]) or []
+        picked = [mid for mid in picked if mid]
+        if len(picked) < match_count:
+            used = set(picked)
+            for mid in (_mid(e) for e in entries):
+                if len(picked) >= match_count:
+                    break
+                if mid and mid not in used:
+                    picked.append(mid)
+                    used.add(mid)
+        return picked[:match_count]
+
+    @staticmethod
     def _detail_mode_signature(details: Sequence[dict]) -> str:
         """已抓详情的模式构成签名，用来识别'缓存里全是快速'这种过期缓存。"""
         counts: Dict[str, int] = {}
@@ -1491,13 +1528,10 @@ class ShiquModule:
         # 则跳过耗时的逐条详情抓取 + 队友补齐，直接复用上次缓存的 details 来构建提示词；
         # LLM 调用仍照常进行（不跳过），保证判定结果始终由最新模型/提示词生成。
         # 注意：命中基于"列表相同则视为数据相同"的假设（队友快照等不在比较范围内）。
-        _list_ids = [
-            str(m.get("matchId") or "")
-            for m in (list_output.matches or [])[:match_count]
-        ]
-        _list_ids = [mid for mid in _list_ids if mid]
-        # 模式签名进 key：候选池模式构成变了就不复用旧缓存，避免旧的全快速详情一直被命中。
+        # 缓存键取"竞技前一半 + 快速前一半"的 matchId：任一模式有新对局进入抽样窗口都能触发更新，
+        # 而不再只盯原始列表的前 match_count 条（那样新竞技局进不来、旧 key 会一直命中）。
         _pool_sig = self._mode_signature(list_output.matches or [])
+        _list_ids = self._cache_key_ids(list_output.matches or [], match_count)
         list_key = f"{match_count}#{_pool_sig}#" + self._build_list_key(_list_ids)
         cache_hit = False
         details: List[dict] = []

@@ -514,20 +514,10 @@ class DashenMatchRequests:
         *,
         include_fight: bool,
     ) -> List[Dict[str, Any]]:
-        # 大神列表接口 1-indexed（page=0 返回 code=100003）：取 page 1、2 覆盖最新两页，
-        # 靠 matchId 去重。countinfo 只用于诊断，不并入候选列表，避免未打标的重复条目顶掉已打标数据。
-        request_specs: List[tuple[Any, Optional[str], str]] = [
-            (
-                lambda: self.api_client.query_count_info(customer_token, "leisure", season=season),
-                None,
-                "countinfo:leisure",
-            ),
-            (
-                lambda: self.api_client.query_count_info(customer_token, "sport", season=season),
-                None,
-                "countinfo:sport",
-            ),
-        ]
+        # 大神列表接口 1-indexed（page=0 返回 code=100003）：取 page 1、2 覆盖最新两页，靠 matchId 去重。
+        # queryCountInfo 返回的对局与 page=1 完全重复且不带 gameMode，既浪费配额又会顶掉已打标条目，
+        # 因此这里只请求列表接口。
+        request_specs: List[tuple[Any, Optional[str], str]] = []
         for _mode in ("leisure", "sport"):
             for _page in (1, 2):
                 request_specs.append(
@@ -540,7 +530,7 @@ class DashenMatchRequests:
                     )
                 )
         if include_fight:
-            for page in (0, 1):
+            for page in (1, 2):
                 for game_mode in DEFAULT_FIGHT_MODES:
                     request_specs.append(
                         (
@@ -583,17 +573,14 @@ class DashenMatchRequests:
                 for match in entries:
                     match.setdefault("gameMode", stamp_mode)
             first_ts = _match_begin_ts(entries[0]) if entries else 0
-            if label.startswith("countinfo"):
-                keys = sorted(str(key) for key in result.keys())[:15]
-                print(f"[diag][countinfo] season={season} {label} code={code} keys={keys} entries={len(entries)}")
+
             print(
                 f"[diag][fetch] season={season} {label} code={code} "
                 f"entries={len(entries)} first_beginTs={first_ts}"
             )
             if code != 0:
                 continue
-            if label.startswith("countinfo"):
-                continue          # 仅诊断；其 recentMatchList 与 page1 重复且缺 gameMode 标记
+
             payloads.append(result)
 
         _note_live_season(_collect_season_hint(payloads))
