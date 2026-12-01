@@ -1228,6 +1228,17 @@ class ShiquModule:
                 details.append(r)
                 if len(details) >= match_count:
                     break
+        # 模式分布留痕：只凑够少量对局、或全部来自同一模式时打印，
+        # 便于区分「确实没打竞技」和「竞技被过滤 / 没抓到」。
+        _mode_count: dict = {}
+        for d in details:
+            _gm = str(((d.get("detail", {}) or {}).get("data") or {}).get("gameMode") or "?")
+            _mode_count[_gm] = _mode_count.get(_gm, 0) + 1
+        if details and (len(details) < match_count or len(_mode_count) <= 1):
+            logger.info(
+                f"[shiqu] 取到 {len(details)}/{match_count} 场预设对局，模式分布={_mode_count}，"
+                f"候选池={len(entries)} 条"
+            )
         return details
 
     async def _enrich_teammate_details(self, details: List[dict], customer_token: str) -> None:

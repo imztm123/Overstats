@@ -431,12 +431,22 @@ class DashenMatchRequests:
         *,
         include_fight: bool,
     ) -> List[Dict[str, Any]]:
+        # 快速 / 竞技都要取第 1、2 页：原来只取 page=2，场次少的模式（通常是竞技）
+        # 第 2 页直接为空，调用方就只剩另一个模式的数据（典型症状：判定书只分析快速）。
         request_specs: List[tuple[Any, Optional[str]]] = [
             (lambda: self.api_client.query_count_info(customer_token, "leisure", season=season), None),
             (lambda: self.api_client.query_count_info(customer_token, "sport", season=season), None),
-            (lambda: self.api_client.query_match_list(customer_token, "leisure", page=2, season=season), None),
-            (lambda: self.api_client.query_match_list(customer_token, "sport", page=2, season=season), None),
         ]
+        for _mode in ("leisure", "sport"):
+            for _page in (1, 2):
+                request_specs.append(
+                    (
+                        lambda _m=_mode, _p=_page: self.api_client.query_match_list(
+                            customer_token, _m, page=_p, season=season
+                        ),
+                        None,
+                    )
+                )
         if include_fight:
             for page in (1, 2):
                 for game_mode in DEFAULT_FIGHT_MODES:
