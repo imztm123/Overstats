@@ -30,7 +30,7 @@ try:
     )
     from overstats.src.db.match_stats import IDPoolDB
     from overstats.src.modules.dashen_match.render import _extract_match_detail_data
-    from overstats.src.modules.dashen_match.requests import DashenMatchQuery
+    from overstats.src.modules.dashen_match.requests import DashenMatchQuery, _match_begin_ts
     from overstats.src.modules.dashen_match.service import dashen_match_module
     from overstats.src.modules.errors import ModuleError
     from overstats.src.modules.font_resolver import resolve_resource_dir
@@ -50,7 +50,7 @@ except ModuleNotFoundError:  # pragma: no cover
     )
     from src.db.match_stats import IDPoolDB
     from src.modules.dashen_match.render import _extract_match_detail_data
-    from src.modules.dashen_match.requests import DashenMatchQuery
+    from src.modules.dashen_match.requests import DashenMatchQuery, _match_begin_ts
     from src.modules.dashen_match.service import dashen_match_module
     from src.modules.errors import ModuleError
     from src.modules.font_resolver import resolve_resource_dir
@@ -1209,60 +1209,6 @@ class ShiquModule:
     def __init__(self) -> None:
         self.match_module = dashen_match_module
 
-    @staticmethod
-    def _mode_signature(entries: Sequence[dict]) -> str:
-        """候选池的模式构成签名（如 leisure24-sport24），用于缓存 key 与过期判断。"""
-        counts: Dict[str, int] = {}
-        for e in entries or []:
-            if not isinstance(e, dict):
-                continue
-            kind = _classify_game_mode(e.get("gameMode")) or "other"
-            counts[kind] = counts.get(kind, 0) + 1
-        return "-".join(f"{k}{counts[k]}" for k in sorted(counts))
-
-    @staticmethod
-    def _cache_key_ids(entries: Sequence[dict], match_count: int) -> List[str]:
-        """缓存键用的 matchId 列表：竞技/快速各取一半，不足再由另一方补齐。
-
-        只取原始列表前 match_count 条时，新打的竞技局可能根本进不了键，
-        导致旧缓存一直被命中；按模式各取一半后，任一模式出现新对局都会改变 key。
-        """
-        def _mid(entry: Any) -> str:
-            return str((entry or {}).get("matchId") or "").strip() if isinstance(entry, dict) else ""
-
-        half = max(1, match_count // 2)
-        sport_ids = [
-            _mid(e) for e in entries
-            if _classify_game_mode((e or {}).get("gameMode") if isinstance(e, dict) else "") == "sport"
-        ]
-        leisure_ids = [
-            _mid(e) for e in entries
-            if _classify_game_mode((e or {}).get("gameMode") if isinstance(e, dict) else "") == "leisure"
-        ]
-        picked = (sport_ids[:half] + leisure_ids[:half]) or []
-        picked = [mid for mid in picked if mid]
-        if len(picked) < match_count:
-            used = set(picked)
-            for mid in (_mid(e) for e in entries):
-                if len(picked) >= match_count:
-                    break
-                if mid and mid not in used:
-                    picked.append(mid)
-                    used.add(mid)
-        return picked[:match_count]
-
-    @staticmethod
-    def _detail_mode_signature(details: Sequence[dict]) -> str:
-        """已抓详情的模式构成签名，用来识别'缓存里全是快速'这种过期缓存。"""
-        counts: Dict[str, int] = {}
-        for d in details or []:
-            if not isinstance(d, dict):
-                continue
-            root = (d.get("detail", {}) or {}).get("data") or {}
-            kind = _classify_game_mode((root or {}).get("gameMode")) or "other"
-            counts[kind] = counts.get(kind, 0) + 1
-        return "-".join(f"{k}{counts[k]}" for k in sorted(counts))
-
     def _is_preset_mode(self, root: dict, source: Optional[dict] = None) -> bool:
         """竞技/快速（含预设职责、6v6）算有效对局；角斗领域与无法识别的模式一律排除。
 
@@ -1318,35 +1264,16 @@ class ShiquModule:
                 "source_match": detail.source_match,
             }
 
-        # 削峰：最多只提交 match_count*3 条，避免网络抖动期一次性扇出全部
-        # entries（可达 100 条）→ 放大 ConnectTimeout 与 60s 冻号雪崩。
-        # ── 候选池取样：按模式留配额 ──
-        # 纯按时间排序后一刀切，遇到"最近只打快速"就会把竞技整批挤出窗口。
-        def _bucket(entry: Any) -> str:
-            if not isinstance(entry, dict):
-                return "other"
-            return _classify_game_mode(entry.get("gameMode")) or "other"
-
+        # 取样：严格按对局时间倒序（最新优先），不做任何模式比例干预。
+        # cap 只限制"提交详情抓取的条数"（削峰：避免一次扇出上百条把上游打到限流），
+        # 最终结果仍按时间顺序取满 match_count 场。
         cap = match_count * 3
-        if len(entries) <= cap:
-            entries_iter = entries
-        else:
-            sport_pool = [e for e in entries if _bucket(e) == "sport"]
-            leisure_pool = [e for e in entries if _bucket(e) == "leisure"]
-            half = max(1, cap // 2)
-            picked = sport_pool[:half] + leisure_pool[:half]
-            room = cap - len(picked)
-            if room > 0:
-                picked += sport_pool[len(sport_pool[:half]): len(sport_pool[:half]) + room]
-                room = cap - len(picked)
-            if room > 0:
-                picked += leisure_pool[len(leisure_pool[:half]): len(leisure_pool[:half]) + room]
-                room = cap - len(picked)
-            if room > 0:
-                used = {id(e) for e in picked}
-                picked += [e for e in entries if id(e) not in used][:room]
-            chosen = {id(e) for e in picked}
-            entries_iter = [e for e in entries if id(e) in chosen][:cap]
+        ordered = sorted(
+            (e for e in entries if isinstance(e, dict)),
+            key=_match_begin_ts,
+            reverse=True,
+        )
+        entries_iter = ordered[:cap] if len(ordered) > cap else ordered
 
         failed_samples = []
         rejected_samples = []
@@ -1355,36 +1282,16 @@ class ShiquModule:
             *(_fetch_one(e) for e in entries_iter), return_exceptions=True
         )
 
-        # ── 详情按模式分组后按配额合并（不再混排后从头截断）──
-        grouped: Dict[str, List[dict]] = {"sport": [], "leisure": [], "other": []}
+        details: List[dict] = []
         for r in results:
-            if not isinstance(r, dict):
-                continue
-            root = (r.get("detail", {}) or {}).get("data") or {}
-            kind = _classify_game_mode((root or {}).get("gameMode"))
-            grouped[kind if kind in ("sport", "leisure") else "other"].append(r)
-
-        quota = max(1, match_count // 2)
-        picked_details = grouped["sport"][:quota] + grouped["leisure"][:quota]
-        room = match_count - len(picked_details)
-        if room > 0:
-            picked_details += grouped["sport"][quota: quota + room]
-            room = match_count - len(picked_details)
-        if room > 0:
-            picked_details += grouped["leisure"][quota: quota + room]
-            room = match_count - len(picked_details)
-        if room > 0:
-            picked_details += grouped["other"][:room]
-
-        # 保持抓取时的先后顺序（results 本身按对局列表时间倒序）
-        chosen_ids = {id(d) for d in picked_details}
-        details = [r for r in results if isinstance(r, dict) and id(r) in chosen_ids][:match_count]
+            if isinstance(r, dict):
+                details.append(r)
+                if len(details) >= match_count:
+                    break
 
         # ── 诊断输出：统一 print 落 stdout（run.py 未配置 logging，logger.info 不进日志文件）──
-        pool_kind: Dict[str, int] = {"sport": 0, "leisure": 0, "fight": 0, "other": 0}
         pool_raw: Dict[str, int] = {}
         for e in entries:
-            pool_kind[_bucket(e)] = pool_kind.get(_bucket(e), 0) + 1
             raw = str((e or {}).get("gameMode") or "?") if isinstance(e, dict) else "?"
             pool_raw[raw] = pool_raw.get(raw, 0) + 1
         detail_modes: Dict[str, int] = {}
@@ -1396,20 +1303,13 @@ class ShiquModule:
                 detail_samples.append(gm)
         print(
             f"[diag][shiqu] match_count={match_count} 候选池={len(entries)} 取样={len(entries_iter)} "
-            f"池分类={pool_kind} 池原始mode={pool_raw} 详情={len(details)} 详情mode={detail_modes} "
+            f"池原始mode={pool_raw} 详情={len(details)} 详情mode={detail_modes} "
             f"详情mode样例={detail_samples} 失败={len(failed_samples)} 被过滤={len(rejected_samples)}"
         )
         if failed_samples:
             print(f"[diag][shiqu] 详情抓取失败样例={failed_samples}")
         if rejected_samples:
             print(f"[diag][shiqu] 被模式过滤样例={rejected_samples}")
-        if pool_kind.get("sport", 0) and not any(
-            _classify_game_mode(k) == "sport" for k in detail_modes
-        ):
-            print(
-                "[diag][shiqu] 警告：候选池有竞技对局，但详情阶段没有一场被判定为竞技，"
-                f"详情 gameMode 样例={detail_samples}"
-            )
         return details
 
     async def _enrich_teammate_details(self, details: List[dict], customer_token: str) -> None:
@@ -1528,11 +1428,16 @@ class ShiquModule:
         # 则跳过耗时的逐条详情抓取 + 队友补齐，直接复用上次缓存的 details 来构建提示词；
         # LLM 调用仍照常进行（不跳过），保证判定结果始终由最新模型/提示词生成。
         # 注意：命中基于"列表相同则视为数据相同"的假设（队友快照等不在比较范围内）。
-        # 缓存键取"竞技前一半 + 快速前一半"的 matchId：任一模式有新对局进入抽样窗口都能触发更新，
-        # 而不再只盯原始列表的前 match_count 条（那样新竞技局进不来、旧 key 会一直命中）。
-        _pool_sig = self._mode_signature(list_output.matches or [])
-        _list_ids = self._cache_key_ids(list_output.matches or [], match_count)
-        list_key = f"{match_count}#{_pool_sig}#" + self._build_list_key(_list_ids)
+        # 缓存键 = v2 前缀 + 按时间倒序前 match_count*2 条的 matchId 哈希。
+        # 不再掺模式签名，也不再做"池里有竞技但缓存没有就失效"的判断：
+        # 用户近期确实只打快速时，缓存全快速就是正确状态。
+        # v2 前缀用于彻底隔离历史旧缓存（旧 key 形如 "12#leisure24-sport24#..."）。
+        _key_ids = [
+            str(m.get("matchId") or "").strip()
+            for m in (list_output.matches or [])[: match_count * 2]
+        ]
+        _list_ids = [mid for mid in _key_ids if mid]
+        list_key = "v2#" + self._build_list_key(_list_ids)
         cache_hit = False
         details: List[dict] = []
         if query.use_cache and _list_ids:
@@ -1540,21 +1445,12 @@ class ShiquModule:
                 shiqu_llm_recorder.db.get_cached_details, full_id, list_key
             )
             if _cached:
-                _cached_sig = self._detail_mode_signature(_cached)
-                print(
-                    f"[diag][cache] hit list_key={list_key} cached={len(_cached)} "
-                    f"cached_sig={_cached_sig} pool_sig={_pool_sig}"
-                )
-                # 缓存里没有竞技、但候选池有竞技 → 视为过期缓存，重新抓详情
-                if "sport" in _pool_sig and "sport" not in _cached_sig:
-                    print("[diag][cache] 候选池含竞技但缓存无竞技详情，判定缓存过期，重新抓取")
-                    cache_hit = False
-                else:
-                    details = _cached
-                    cache_hit = True
-                    logger.info(f"[shiqu] 对局列表命中缓存，复用上次 details，list_key={list_key}")
+                details = _cached
+                cache_hit = True
+                print(f"[diag][cache] hit list_key={list_key} cached={len(_cached)}")
+                logger.info(f"[shiqu] 对局列表命中缓存，复用上次 details，list_key={list_key}")
             else:
-                print(f"[diag][cache] miss list_key={list_key} pool_sig={_pool_sig}")
+                print(f"[diag][cache] miss list_key={list_key}")
 
         if not cache_hit:
             # ── 阶段二：逐条拉取详情，仅保留预设/6v6（复用 overstats query_match_detail）──
