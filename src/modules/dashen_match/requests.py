@@ -514,8 +514,8 @@ class DashenMatchRequests:
         *,
         include_fight: bool,
     ) -> List[Dict[str, Any]]:
-        # 大神列表接口的页码以 0 为最新一页：之前只取 page=2，等于从第 3 页开始，
-        # 最新对局全丢、场次少的竞技模式直接返回空。这里统一取 0/1/2，靠 matchId 去重。
+        # 大神列表接口 1-indexed（page=0 返回 code=100003）：取 page 1、2 覆盖最新两页，
+        # 靠 matchId 去重。countinfo 只用于诊断，不并入候选列表，避免未打标的重复条目顶掉已打标数据。
         request_specs: List[tuple[Any, Optional[str], str]] = [
             (
                 lambda: self.api_client.query_count_info(customer_token, "leisure", season=season),
@@ -529,7 +529,7 @@ class DashenMatchRequests:
             ),
         ]
         for _mode in ("leisure", "sport"):
-            for _page in (0, 1, 2):
+            for _page in (1, 2):
                 request_specs.append(
                     (
                         lambda _m=_mode, _p=_page: self.api_client.query_match_list(
@@ -592,6 +592,8 @@ class DashenMatchRequests:
             )
             if code != 0:
                 continue
+            if label.startswith("countinfo"):
+                continue          # 仅诊断；其 recentMatchList 与 page1 重复且缺 gameMode 标记
             payloads.append(result)
 
         _note_live_season(_collect_season_hint(payloads))
