@@ -2,7 +2,8 @@
 from collections import Counter, defaultdict
 import datetime
 import math
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from pypinyin import lazy_pinyin
 
 try:
     from ...map_modes import draw_map_mode_icon
@@ -37,7 +38,8 @@ def competitive(match):
     return "sport" in mode and "fight" not in mode
 
 
-def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x: str(x or "")):
+def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x: str(x or ""), *,
+                      hero_catalog=(), used_heroes=()):
     unique = {}
     for m in matches:
         key = str(m.get("matchId") or "")
@@ -49,6 +51,10 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
     modes = Counter(mode_label(m) for m in rows)
     maps = Counter(str(m["mapGuid"]) for m in rows if m.get("mapGuid"))
     heroes = Counter(canonical(m["heroGuid"]) for m in rows if m.get("heroGuid"))
+    catalog = {canonical(hero) for hero in hero_catalog if hero}
+    observed_heroes = set(heroes)
+    observed_heroes.update(canonical(hero) for hero in used_heroes if hero)
+    played_heroes = catalog & observed_heroes
     map_modes = Counter(map_mode(m.get("mapGuid")) or "未知地图" for m in rows)
     metrics = []
     for label, field in [("击杀", "kill"), ("伤害", "heroDamage"), ("治疗", "cure"), ("阻挡", "resistDamage")]:
@@ -66,6 +72,7 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
     recent_kda, _ = kda(current)
     metrics.insert(1, ("KDA", full_kda, full_kda-recent_kda if full_kda is not None and recent_kda is not None else None, covered, len(rows)))
     trends = defaultdict(list)
+    rank_results = defaultdict(list)
     for m in sorted(rows, key=lambda m: number(m.get("beginTs")) or 0):
         if not competitive(m):
             continue
@@ -75,10 +82,14 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
             continue
         queue = "开放" if "open" in str(m.get("gameMode")).lower() else {"tank":"重装", "dps":"输出", "damage":"输出", "healer":"支援", "support":"支援"}.get(str(m.get("roleType")), "未分类")
         trends[queue].append((ts, score))
+        rank_results[queue].append(m.get("matchRet"))
     period_ts = [ts for ts in (number(m.get("beginTs")) for m in period) if ts and ts > 0]
     return {"total":len(rows), "modes":modes.most_common(), "map_modes":map_modes.most_common(),
+            "map_count":len(maps), "used_hero_count":len(played_heroes), "hero_catalog_count":len(catalog),
+            "played_heroes":played_heroes,
             "maps":maps.most_common(3), "heroes":heroes.most_common(3), "metrics":metrics,
             "show_trend":any(competitive(m) for m in period), "trends":dict(trends),
+            "estimated_trends":{q: estimate_rank_progress(v, rank_results[q]) for q, v in trends.items()},
             "period_start":min(period_ts) if period_ts else None, "period_end":max(period_ts) if period_ts else None}
 
 
@@ -235,6 +246,8 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
                   font=font(11), fill=colors.MUTED, anchor="lm")
     favourites_y = y + 104
     draw.text((zone_b, favourites_y - 14), "赛季常用地图", font=font(14, bold=True), fill=colors.MUTED, anchor="lm")
+    draw.text((zone_b_right, favourites_y - 14), f'本赛季共游玩了 {data["map_count"]} 张地图',
+              font=font(13), fill=colors.TEXT, anchor="rm")
     for idx, (guid, count) in enumerate(data["maps"]):
         row_y = favourites_y + 6 + idx * 32
         share = count / max(1, total)
@@ -273,8 +286,91 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
         if is_kda and delta is not None and abs(delta) >= .005:
             delta_color = colors.WIN if delta > 0 else colors.LOSS
         draw.text((cell_x, cell_y + 56), delta_text, font=font(12, bold=is_kda), fill=delta_color)
+    if data["hero_catalog_count"]:
+        cell_x, cell_y = zone_c + 2 * cell_w, y + 116
+        coverage = f'{data["used_hero_count"]}/{data["hero_catalog_count"]}'
+        draw.text((cell_x, cell_y), "使用英雄数", font=font(14), fill=colors.MUTED)
+        draw.text((cell_x, cell_y + 22), coverage,
+                  font=fit_font(draw, coverage, font, cell_w - 12, 26, 17), fill=colors.INK)
     if partial:
         draw.text((right, bottom - 2), "* 部分对局缺少该项数据", font=font(11), fill=colors.FAINT, anchor="rd")
+
+
+HERO_ROSTER_ROLES = (("Tank", "重装"), ("Damage", "输出"), ("Support", "支援"))
+HERO_ROSTER_TILE = 30
+HERO_ROSTER_GAP = 4
+HERO_ROSTER_COLUMN_GAP = 18
+HERO_ROSTER_TOP = 30
+
+
+def season_hero_columns(hero_catalog, role_for_hero, width):
+    groups = {role: [] for role, _ in HERO_ROSTER_ROLES}
+    for hero, meta in hero_catalog.items():
+        role = role_for_hero(hero)
+        if role in groups:
+            name = meta.get("name") or "?"
+            groups[role].append((hero, name))
+
+    def pinyin_key(item):
+        name = item[1].casefold()
+        letters = "".join(lazy_pinyin(name))
+        return "".join(character for character in letters if character.isalnum()), name
+
+    column_width = (width - 2 * HERO_ROSTER_COLUMN_GAP) // 3
+    pitch = HERO_ROSTER_TILE + HERO_ROSTER_GAP
+    capacity = max(1, (column_width + HERO_ROSTER_GAP) // pitch)
+    columns = []
+    for role, label in HERO_ROSTER_ROLES:
+        ordered = sorted(groups[role], key=pinyin_key)
+        row_count = max(1, math.ceil(len(ordered) / capacity))
+        per_row = max(1, math.ceil(len(ordered) / row_count))
+        rows = [ordered[index:index + per_row] for index in range(0, len(ordered), per_row)]
+        columns.append((label, rows))
+    return columns
+
+
+def season_hero_height(columns):
+    rows = max((len(rows) for _, rows in columns), default=0)
+    return HERO_ROSTER_TOP + (HERO_ROSTER_TILE + HERO_ROSTER_GAP) * rows - HERO_ROSTER_GAP if rows else 0
+
+
+def draw_season_hero_tile(canvas, draw, x, y, size, name, image, font, colors, *, active=True, border=None):
+    box = (x, y, x + size - 1, y + size - 1)
+    if border is None:
+        border = colors.ROSTER_PLAYED if active else (138, 138, 138)
+    draw.rounded_rectangle(box, radius=RADIUS_CHIP, fill=colors.SURFACE_RAISED)
+    if image is None:
+        draw.text((x + size / 2, y + size / 2), name[:1],
+                  font=font(13, bold=True), fill=colors.MUTED, anchor="mm")
+    else:
+        portrait = ImageOps.fit(image.convert("RGBA"), (size, size), Image.Resampling.LANCZOS)
+        alpha = portrait.getchannel("A")
+        if not active:
+            gray = ImageOps.grayscale(portrait)
+            portrait = Image.merge("RGBA", (gray, gray, gray, alpha))
+        canvas.paste(portrait, (x, y), ImageChops.multiply(alpha, smooth_mask(size, size, RADIUS_CHIP)))
+    draw.rounded_rectangle(box, radius=RADIUS_CHIP, outline=border, width=2 if active else 1)
+
+
+def draw_season_heroes(canvas, draw, columns, portraits, played, x, y, width, font, colors):
+    size = HERO_ROSTER_TILE
+    pitch = size + HERO_ROSTER_GAP
+    column_width = (width - 2 * HERO_ROSTER_COLUMN_GAP) // 3
+    height = season_hero_height(columns)
+    draw.line((x, y, x + width, y), fill=colors.HAIRLINE, width=1)
+    for column, (label, rows) in enumerate(columns):
+        column_x = x + column * (column_width + HERO_ROSTER_COLUMN_GAP)
+        if column:
+            divider = column_x - HERO_ROSTER_COLUMN_GAP // 2
+            draw.line((divider, y + 10, divider, y + height - 1), fill=colors.HAIRLINE, width=1)
+        draw.text((column_x, y + 15), label, font=font(14, bold=True), fill=colors.MUTED, anchor="lm")
+        for row, heroes in enumerate(rows):
+            for index, (hero, name) in enumerate(heroes):
+                left = column_x + index * pitch
+                top = y + HERO_ROSTER_TOP + row * pitch
+                draw_season_hero_tile(
+                    canvas, draw, left, top, size, name, portraits.get(hero), font, colors, active=hero in played,
+                )
 
 
 def fit_font(draw, text, font, width, largest, smallest):
@@ -290,6 +386,72 @@ def fit_font(draw, text, font, width, largest, smallest):
 QUEUE_ORDER = ("重装", "输出", "支援", "开放", "未分类")
 RANK_STEP = 500
 RANK_BASE = 500
+
+
+def estimate_rank_progress(rows, results):
+    """Infer post-match progress on a 5-point grid, anchored to observed divisions.
+
+    Minimize departure from +/-20 per match across the whole history. A hidden
+    negative balance is allowed for one loss before demotion; the next win
+    repays it and the next loss carries it into the lower division. Actual
+    division observations take priority when calibration/omitted games conflict.
+    Unknown results start a new inference segment, never count as losses.
+    """
+    if not rows:
+        return []
+    segments, start = [], 0
+    for i in range(1, len(rows)):
+        if number(results[i]) not in (-1, 0, 1, 2):
+            segments.append((start, i))
+            start = i
+    segments.append((start, len(rows)))
+    output = []
+    for start, stop in segments:
+        states, costs, parents = [], [], []
+        for i in range(start, stop):
+            base = rows[i][1]
+            result = number(results[i])
+            # Preserve supplied fractional/continuous scores exactly.
+            candidates = [base] if base % 100 else [base + n for n in range(0, 100, 5)]
+            if i > start and result in (-1, 0, 2) and base == rows[i-1][1] and base > RANK_BASE:
+                candidates = [base + n for n in range(-20, 0, 5)] + candidates
+            if i == start:
+                states = candidates
+                costs = [((v-base-50)/100)**2 for v in states]
+                parents.append((states, [-1]*len(states)))
+                continue
+            expected = 20 if result == 1 else -20 if result in (-1, 2) else 0
+            next_costs, links = [], []
+            previous_base = rows[i-1][1]
+            for value in candidates:
+                options = []
+                for j, previous in enumerate(states):
+                    if value < base:
+                        # Only a first boundary-crossing loss can use protection.
+                        if result == 0:
+                            if previous >= previous_base or value != previous:
+                                continue
+                        elif previous < previous_base or value != previous - 20:
+                            continue
+                    if previous < previous_base and result in (-1, 2) and base >= previous_base:
+                        continue
+                    error = (value - previous - expected) / 20
+                    # A normal demotion must consume existing protection debt.
+                    # Keep exceptional observed jumps possible, with a correction cost.
+                    correction = 25 if base < previous_base and previous >= previous_base else 0
+                    options.append((costs[j] + error*error + correction, j))
+                cost, parent = min(options, default=(float("inf"), 0))
+                next_costs.append(cost)
+                links.append(parent)
+            states, costs = candidates, next_costs
+            parents.append((states, links))
+        index = min(range(len(costs)), key=costs.__getitem__)
+        values = []
+        for candidates, links in reversed(parents):
+            values.append(candidates[index])
+            index = links[index]
+        output.extend((rows[i][0], value) for i, value in zip(range(start, stop), reversed(values)))
+    return output
 
 
 def rank_panel_height():
@@ -339,9 +501,11 @@ def draw_rank_panel(draw, data, box, font, colors, rank_label):
         lx += draw.textlength(change_text, font=font(13, bold=True)) + 30
     draw.text((right, y + 8), f"{sum(len(rows) for rows in series.values())} 场有段位记录", font=font(12), fill=colors.FAINT, anchor="rm")
 
-    points = [point for rows in series.values() for point in rows]
-    t0, t1 = min(p[0] for p in points), max(p[0] for p in points)
-    low, high = min(p[1] for p in points), max(p[1] for p in points)
+    plotted = {q: data.get("estimated_trends", {}).get(q) or rows for q, rows in series.items()}
+    matches = [(ts, queue, score) for queue in queues for ts, score in plotted[queue]]
+    matches.sort(key=lambda match: match[0])
+    low = min(score for _, _, score in matches)
+    high = max(score for _, _, score in matches)
     # Pad to whole divisions and show at least one tier, so small swings are not exaggerated.
     low = max(RANK_BASE, (low - 60) // 100 * 100)
     high = -(-(high + 60) // 100) * 100
@@ -350,19 +514,23 @@ def draw_rank_panel(draw, data, box, font, colors, rank_label):
         low, high = max(RANK_BASE, int(mid - 200) // 100 * 100), int(mid + 200 + 99) // 100 * 100
     left, plot_right = x + 64, right - 8
     top, end = y + 38 + legend_row * 24, bottom - 24
-    span_t = max(1.0, t1 - t0)
+    last_index = len(matches) - 1
+    match_width = (plot_right - left) / max(1, last_index)
 
-    def px(ts):
-        return left + (ts - t0) / span_t * (plot_right - left)
+    def px(index):
+        return left + index * match_width
 
     def py(score):
         return end - (score - low) / max(1, high - low) * (end - top)
 
     # The reporting period, as a quiet band.
     p0, p1 = data.get("period_start"), data.get("period_end")
-    if p0 and p1 and p1 >= t0 and p0 <= t1:
-        band_left = max(left, px(max(p0, t0)) - 4)
-        band_right = min(plot_right, px(min(p1, t1)) + 4)
+    period_indices = []
+    if p0 is not None and p1 is not None:
+        period_indices = [index for index, (ts, _, _) in enumerate(matches) if p0 <= ts <= p1]
+    if period_indices:
+        band_left = max(left, px(period_indices[0]) - 4)
+        band_right = min(plot_right, px(period_indices[-1]) + 4)
         if band_right - band_left < 10:
             band_left = max(left, band_right - 10)
             band_right = min(plot_right, max(band_right, band_left + 10))
@@ -384,9 +552,21 @@ def draw_rank_panel(draw, data, box, font, colors, rank_label):
             if high - low <= 600:
                 draw.text((left - 10, yy), rank_label(score, chinese=True), font=font(11), fill=colors.FAINT, anchor="rm")
 
+    idle_gap_ms = 3 * 24 * 60 * 60 * 1000
+    lines = defaultdict(list)
+    last_played = {}
+    for index, (ts, queue, score) in enumerate(matches):
+        line = lines[queue]
+        match_x = px(index)
+        if line and ts - last_played[queue] >= idle_gap_ms:
+            # Keep the last rank through the pause, then leave half a slot for the return match.
+            line.append((match_x - match_width / 2, line[-1][1]))
+        line.append((match_x, py(score)))
+        last_played[queue] = ts
+
     for queue in queues:
         color = _queue_color(queue, colors)
-        line = [(px(ts), py(score)) for ts, score in series[queue]]
+        line = lines[queue]
         if len(line) > 1:
             draw.line(line, fill=with_alpha(colors.SCRIM, 200), width=6, joint="curve")
             draw.line(line, fill=color, width=3, joint="curve")
@@ -396,9 +576,16 @@ def draw_rank_panel(draw, data, box, font, colors, rank_label):
         draw.ellipse((ex - 6, ey - 6, ex + 6, ey + 6), fill=colors.SCRIM)
         draw.ellipse((ex - 4, ey - 4, ex + 4, ey + 4), fill=color)
 
-    ticks = 5 if t1 > t0 else 1
-    for idx in range(ticks):
-        ts = t0 + (t1 - t0) * idx / max(1, ticks - 1)
-        anchor = "lm" if idx == 0 else "rm" if idx == ticks - 1 else "mm"
-        draw.text((px(ts), bottom - 8), datetime.datetime.fromtimestamp(ts / 1000).strftime("%m/%d"),
-                  font=font(12), fill=colors.AXIS_TEXT, anchor=anchor)
+    tick_count = min(5, len(matches))
+    date_ticks = {}
+    for tick in range(tick_count):
+        index = round(last_index * tick / max(1, tick_count - 1))
+        date = datetime.datetime.fromtimestamp(matches[index][0] / 1000).strftime("%m/%d")
+        # Keep the final date at the right edge unless the full chart is one day.
+        if index == last_index and date_ticks.get(date) != 0:
+            date_ticks[date] = index
+        else:
+            date_ticks.setdefault(date, index)
+    for date, index in date_ticks.items():
+        anchor = "lm" if index == 0 else "rm" if index == last_index else "mm"
+        draw.text((px(index), bottom - 8), date, font=font(12), fill=colors.AXIS_TEXT, anchor=anchor)
