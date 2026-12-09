@@ -63,6 +63,8 @@ except ModuleNotFoundError:  # pragma: no cover
     )
     from src.modules.llm_call_status import shiqu_llm_status
 
+from .hero_meta import HeroMetaRegistry
+
 
 logger = logging.getLogger("overstats.shiqu")
 
@@ -75,6 +77,39 @@ except Exception:
     _QTOOL = {}
 HERO_DICT = {h["heroGuid"]: {"name": h["name"], "role": h["roleType"]} for h in _QTOOL.get("heroList", [])}
 MAP_DICT = {m["guid"]: m["name"] for m in _QTOOL.get("mapList", [])}
+
+# ── 英雄位置/口径元数据（res/hero_meta.json 主表 + query_tool roleType 兜底）──
+_QT_ROLE_CN = {"tank": "重装", "dps": "输出", "healer": "支援"}
+_HERO_META: "HeroMetaRegistry | None" = None
+
+
+def _hero_meta_fallback_roles() -> Dict[str, str]:
+    """用 query_tool.json 的 heroList.name → 中文位置，作为 hero_meta.json 未收录时的兜底。"""
+    roles: Dict[str, str] = {}
+    for item in _QTOOL.get("heroList", []) or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        role_cn = _QT_ROLE_CN.get(str(item.get("roleType") or "").strip().lower())
+        if name and role_cn:
+            roles.setdefault(name, role_cn)
+    return roles
+
+
+def get_hero_meta() -> HeroMetaRegistry:
+    """模块级单例：首次调用读盘一次，之后全程复用（避免每条指令重复读文件）。"""
+    global _HERO_META
+    if _HERO_META is None:
+        try:
+            _HERO_META = HeroMetaRegistry(
+                resolve_resource_dir() / "hero_meta.json",
+                fallback_roles=_hero_meta_fallback_roles(),
+            )
+        except Exception as exc:  # 文件缺失/损坏都不阻断主流程，降级为未知兜底
+            logger.warning("[shiqu] 英雄元数据加载失败，降级为未知兜底：%s", exc)
+            _HERO_META = HeroMetaRegistry(Path("/nonexistent/hero_meta.json"))
+    return _HERO_META
+
 
 _ATTR_TEXT_TO_GUID: Dict[str, str] = {}
 _ATTR_GUID_TO_TEXT: Dict[str, str] = {}
@@ -281,10 +316,15 @@ def _normalize_result(data: dict, target_id: str, matches: Optional[list] = None
         comment = raw.get("c") if isinstance(raw, dict) else raw
         res = _match_result_for_index(matches, i) or "未知"
         hero = _focus_heroes_for_match(m, target_id) or "未知英雄"
+        # 位置标签由本地英雄表 enrich 得出（按 / 拆分多英雄、同位置去重），
+        # 图片渲染直接读 hero_role，绝不从模型输出文本里抠位置。
+        enriched = get_hero_meta().enrich_records([{"hero": hero}], include_hint=False)[0]
         match_comments.append({
             "index": i,
             "result": res,
             "hero": hero,
+            "hero_role": str(enriched.get("hero_role") or ""),
+            "hero_roles": list(enriched.get("hero_roles") or []),
             "comment": str(comment or "暂无点评。").strip(),
         })
 
@@ -759,21 +799,25 @@ _ASSIST_GUID = "603482350067648392"
 _DEATH_GUID = "603482350067646506"
 
 
-def _fmt_hero_line(seg, db) -> str:
+def _fmt_hero_line(seg, db, *, hero_hint: bool = False) -> str:
     """把单个英雄分段格式化为行协议：
 
-      h=英雄 t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中 cr=暴击 heal=治疗 save=拯救
+      h=英雄[位置:xx | 口径:...] t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中 cr=暴击 heal=治疗 save=拯救
       [特殊命中率=val ...] | ref:同义参考值
 
     英雄自身字段按 per-10min 归一化（与 normalize_stat_value 口径一致）。
     普通字段用短键；该英雄的特殊命中率字段（ALLOWED_SPECIAL_BY_HERO）以中文名原样给出，
     避免跨英雄歧义。ref 为同英雄分段参考中位数（build_broad_reference_map），仅含真实出现字段。
+
+    ``hero_hint``：是否为被评价的主角。主角注入「位置 + 判区口径」，路人只给位置（省 token）。
     """
     hg = str(seg.get("hero_guid", ""))
     hn = HERO_DICT.get(hg, {}).get("name", "?")
+    # 位置标签来自本地英雄表（hero_meta.json + query_tool 兜底），不依赖模型记忆
+    tag = get_hero_meta().resolve(hn).to_prompt_tag(include_hint=hero_hint)
     entry = seg.get("entry")
     if not entry:
-        return f"  h={hn}"
+        return f"  h={hn}{tag}"
     ut = float(entry.get("userTimeSec", 0) or 0)
     sm = entry.get("statMap", {}) or {}
     name_map = seg.get("name_map") or load_stat_name_map()
@@ -807,7 +851,7 @@ def _fmt_hero_line(seg, db) -> str:
         special_parts.append(f"{nm}={_fmt_compact_num(nv, True)}")
         ref_guids.add(g)
 
-    parts = [f"h={hn}", f"t={int(round(ut))}"] + common_parts + special_parts
+    parts = [f"h={hn}{tag}", f"t={int(round(ut))}"] + common_parts + special_parts
     line = "  " + " ".join(parts)
 
     if db and ref_guids:
@@ -925,11 +969,13 @@ def _fmt_match_block(m: dict, target_id: str, idx: int, db) -> str:
     lines = [f"第{idx}局|{res}|{MAP_DICT.get(map_guid, '?')}|{score_line}"]
     for p, segs, pos in _compact_label_players(tm):
         name = str(p.get("name", "?"))
-        display = f"*{name}" if name == target_id else name
+        # 只有被评价的主角开「位置+口径」，其余路人只给位置，避免上下文臃肿
+        is_target = (name == target_id)
+        display = f"*{name}" if is_target else name
         pr = _compute_pr(p, enemy_total_deaths)
         lines.append(f"{pos}|{display}|{pr * 100:.1f}%")
         for seg in segs:
-            lines.append(_fmt_hero_line(seg, db))
+            lines.append(_fmt_hero_line(seg, db, hero_hint=is_target))
     return "\n".join(lines)
 
 
@@ -1016,8 +1062,12 @@ def _build_metaphor_text() -> str:
 
 def _build_system_prompt() -> str:
     """常驻、与具体对局无关的内容，放入 system（可被 prompt caching 命中）。"""
-    return f"""[ROLE] 角色与语气
-你是一位资深竞技游戏玩家兼数据分析师，用「脱口秀式毒舌」风格复盘对局数据。戏谑、犀利、阴阳怪气但不恶意，保持损友亲切感；善用反讽、夸张、反转；大量使用游戏黑话与生活化比喻混搭，可理解并创造新比喻；对好的部分赞赏，差的部分指出。
+    return f"""[VERSION_FACTS] 版本事实与判区规则
+输入战绩中每个英雄后方的方括号标签（如 [位置:支援 | 口径:...]）是当前游戏版本的唯一真实基准，生成锐评时必须严格遵守：
+1. 位置铁律（强覆盖旧记忆）：英雄属于重装、输出还是支援，必须 100% 以 [位置:...] 为准。哪怕和你印象里的旧版本完全不同（比如英雄重做改位、新英雄实装），也必须无条件服从输入标签，严禁按自己原本的记忆篡改或硬拗。
+2. 未知英雄兜底：如果某位英雄标着 [位置:未知，严禁猜测]，点评时绝不能提他的位置，也不要瞎编他的技能特点，直接盯着胜率、场均阵亡、击杀、伤害或治疗这些纯数字开火就行。
+3. 把口径内化成「懂哥眼光」，严禁复读背书：[口径:...] 是帮你精准判区的内部尺子，用来避开低级云玩家误判（比如别嫌黑百合伤害低、别嫌卢西奥奶量少，也别被刷出来的虚高伤害糊弄）。你要用这套标准去抓对方真正的软肋——如果他连本职工作都稀碎，比如天使死成筛子、狙击位只刮痧不收人头，就顺着痛处狠狠扎心。切记不要把方括号里的原话照搬进回复里，更不要像写百科一样一本正经地科普机制。
+4. 守住锐评烈度，不准硬洗白：按口径看数据是为了让你骂得更准、更有含金量，不是让你当老好人。该判区就干脆利落地判区，不要因为口径里写了「某项数据偏低正常」，就替明显拉胯的战绩找补洗白。
 
 [CONTEXT] 背景
 守望先锋段位：青铜、白银、黄金、白金、钻石、大师、宗师、英杰。
@@ -1052,6 +1102,9 @@ def _build_system_prompt() -> str:
 1. 覆盖全部好友，score≥50夸，<50调侃；
 2. 仅基于比赛数据，胜负不影响评价；缺数据保守评价。
 
+[ROLE] 角色与语气
+你是一位资深竞技游戏玩家兼数据分析师，用「脱口秀式毒舌」风格复盘对局数据。戏谑、犀利、阴阳怪气但不恶意，保持损友亲切感；善用反讽、夸张、反转；大量使用游戏黑话与生活化比喻混搭，可理解并创造新比喻；对好的部分赞赏，差的部分指出。
+
 [OUTPUT] 输出格式
 只输出一个 JSON 对象，禁止 markdown、代码块、注释与 JSON 外的任何文字。字段一律用下方短键（不要长键名）。字符串用中文、简练；禁止英文双引号，引用一律用「」或『』；emoji 按上限使用。不要输出尾随逗号，字符串内的双引号请转义为 \\"。
 顶层对象（全部必填）：
@@ -1074,7 +1127,9 @@ def _build_user_prompt(matches: list, target_id: str, db: Optional[IDPoolDB] = N
 
 friends={friends_line}
 
-字段说明：pos=位置 p=玩家ID（*前缀为焦点玩家） pr=消灭参与率；h=英雄 t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中率 cr=暴击率 heal=治疗 save=拯救；ref=同英雄参考值，字段同义。英雄行可附加该英雄特殊命中率字段（如 螺旋飞弹命中率、辅助攻击模式命中率），以中文名给出，ref 同义。胜负以焦点玩家所在阵营为准。
+⚠️ 下方每个英雄名后的方括号是该版本权威事实标注（位置/口径），点评必须严格遵守，严禁按旧版本记忆改写或忽略。
+
+字段说明：pos=位置 p=玩家ID（*前缀为焦点玩家） pr=消灭参与率；h=英雄（其后方括号为权威位置标注） t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中率 cr=暴击率 heal=治疗 save=拯救；ref=同英雄参考值，字段同义。英雄行可附加该英雄特殊命中率字段（如 螺旋飞弹命中率、辅助攻击模式命中率），以中文名给出，ref 同义。胜负以焦点玩家所在阵营为准。
 
 {match_text}
 

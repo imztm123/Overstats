@@ -1,0 +1,391 @@
+{
+  "version": "2026-S6",
+  "hero_count": 55,
+  "heroes": [
+    {
+      "id": "dva",
+      "standard_name": "D.Va",
+      "aliases": ["d.va", "dva", "宋哈娜", "小dva", "机甲"],
+      "role": "重装",
+      "eval_hint": "机动副坦属性，重点看吃伤害/拦截关键技能、高台压制与保机甲存活，别只拿伤害量跟站桩坦硬比"
+    },
+    {
+      "id": "dmon",
+      "standard_name": "D.Mon",
+      "aliases": ["d.mon", "dmon", "机甲剑"],
+      "role": "重装",
+      "eval_hint": "近战等离子剑与屏障结合的重装，看近身拉扯、屏障承伤与大招易伤开团，别用远程消耗坦的标准要求她"
+    },
+    {
+      "id": "domina",
+      "standard_name": "金驭",
+      "aliases": ["domina"],
+      "role": "重装",
+      "eval_hint": "偏向远程拉扯消耗的重装位，重点看阵地压制与持续消耗，别拿近战冲脸坦的进场标准硬套"
+    },
+    {
+      "id": "doomfist",
+      "standard_name": "末日铁拳",
+      "aliases": ["doomfist", "铁拳", "黑拳"],
+      "role": "重装",
+      "eval_hint": "现版本是机动切入型重装（不是输出），看打断节奏、控场拉扯和低阵亡，面板承伤偏低不代表没干活"
+    },
+    {
+      "id": "hazard",
+      "standard_name": "骇灾",
+      "aliases": ["hazard", "海泽"],
+      "role": "重装",
+      "eval_hint": "近战突进分割型重装，看尖刺墙封路、格挡吃爆发与切入留人能力，属于搅局开团位"
+    },
+    {
+      "id": "junker-queen",
+      "standard_name": "渣客女王",
+      "aliases": ["junker queen", "junker-queen", "女王", "jq"],
+      "role": "重装",
+      "eval_hint": "无盾近战肉搏重装，依赖流血自疗和战吼提速带节奏，伤害通常偏高但承伤结构跟盾坦完全不同"
+    },
+    {
+      "id": "mauga",
+      "standard_name": "毛加",
+      "aliases": ["mauga"],
+      "role": "重装",
+      "eval_hint": "高火力对点型重装，刷伤害和吃伤害数值天然虚高，评价时要结合阵亡数和有效击杀，别被纯高伤害忽悠"
+    },
+    {
+      "id": "orisa",
+      "standard_name": "奥丽莎",
+      "aliases": ["orisa", "大马", "奥莉莎"],
+      "role": "重装",
+      "eval_hint": "正面硬顶的阵地重装，看技能循环抗压、长矛打断与低阵亡，纯打前排刷出来的伤害水分较大"
+    },
+    {
+      "id": "ramattra",
+      "standard_name": "拉玛刹",
+      "aliases": ["ramattra", "老拉"],
+      "role": "重装",
+      "eval_hint": "远近双形态节奏型重装，重点看天罚形态的穿盾压迫与格挡拉扯，需要兼顾承伤和推进压制"
+    },
+    {
+      "id": "reinhardt",
+      "standard_name": "莱因哈特",
+      "aliases": ["reinhardt", "大锤", "莱茵哈特"],
+      "role": "重装",
+      "eval_hint": "正面盾坦，看占空间、盾量管理与近战压迫，纯伤害数据往往不如长手坦好看，别只凭伤害低判区"
+    },
+    {
+      "id": "roadhog",
+      "standard_name": "路霸",
+      "aliases": ["roadhog", "猪", "胖子"],
+      "role": "重装",
+      "eval_hint": "高自疗且重做后更偏团队对抗的重装，看钩子威胁、吃技能抗压与控制阵亡，严防变成对面充电宝"
+    },
+    {
+      "id": "sigma",
+      "standard_name": "西格玛",
+      "aliases": ["sigma", "老西", "脚男"],
+      "role": "重装",
+      "eval_hint": "中距离阵地拉扯重装，伤害和减伤通常都很漂亮，看控线稳定性和低阵亡，阵亡过高说明站位失误"
+    },
+    {
+      "id": "winston",
+      "standard_name": "温斯顿",
+      "aliases": ["winston", "猩猩", "猴子"],
+      "role": "重装",
+      "eval_hint": "典型跳脸开团重装，核心价值是占高台、分割奶线和吸火力，千万别因为伤害面板比输出低就判区"
+    },
+    {
+      "id": "wrecking-ball",
+      "standard_name": "破坏球",
+      "aliases": ["wrecking ball", "wrecking-ball", "球", "仓鼠", "哈蒙德"],
+      "role": "重装",
+      "eval_hint": "极致拉扯骚扰型重装，核心看极低阵亡、打乱阵型与骗技能，单看击杀或保护队友数据极易误判"
+    },
+    {
+      "id": "zarya",
+      "standard_name": "查莉娅",
+      "aliases": ["zarya", "毛妹"],
+      "role": "重装",
+      "eval_hint": "高能输出型重装，看保人泡泡价值、高能量维持与持续压迫，伤害和击杀要求通常比传统盾坦更高"
+    },
+    {
+      "id": "anran",
+      "standard_name": "安燃",
+      "aliases": ["anran"],
+      "role": "输出",
+      "eval_hint": "后排切入与燃烧爆发型输出，看进场收割、点燃斩杀效率和脱身存活，别拿长枪站桩的纯伤害量硬压她"
+    },
+    {
+      "id": "ashe",
+      "standard_name": "艾什",
+      "aliases": ["ashe", "鲍勃"],
+      "role": "输出",
+      "eval_hint": "中远程点射加雷管消耗输出，面板伤害通常较高，看有效击杀转化率，避免光靠雷管刷无效伤害给对面奶妈充电"
+    },
+    {
+      "id": "bastion",
+      "standard_name": "堡垒",
+      "aliases": ["bastion", "铁疙瘩"],
+      "role": "输出",
+      "eval_hint": "正面拆盾与火力压制型输出，伤害量天然很高，重点看阵亡控制与关键破盾击杀，别被高伤害遮住送头问题"
+    },
+    {
+      "id": "cassidy",
+      "standard_name": "卡西迪",
+      "aliases": ["cassidy", "麦克雷", "麦爹", "牛仔", "mccree"],
+      "role": "输出",
+      "eval_hint": "中近距离防切与点杀型即时命中输出，重点看关键击杀、命中率与限制对面机动位，伤害量未必需要刷到全场最高"
+    },
+    {
+      "id": "echo",
+      "standard_name": "回声",
+      "aliases": ["echo"],
+      "role": "输出",
+      "eval_hint": "高机动空中收割型输出，擅长光束斩杀残血与大招复制变阵，看终结击杀和侧翼威胁而非纯正面灌伤"
+    },
+    {
+      "id": "emre",
+      "standard_name": "埃姆雷",
+      "aliases": ["emre"],
+      "role": "输出",
+      "eval_hint": "中距离压制与自带吸血续航的步枪型输出，看持续火力覆盖、自保存活率与稳健对枪输出"
+    },
+    {
+      "id": "freja",
+      "standard_name": "弗蕾娅",
+      "aliases": ["freja", "弗蕾亚"],
+      "role": "输出",
+      "eval_hint": "高机动空中爆发弩箭输出，被动吃最后一击充能，重点看单点击杀和爆发收割，不是纯洗血型角色"
+    },
+    {
+      "id": "genji",
+      "standard_name": "源氏",
+      "aliases": ["genji", "幼儿源"],
+      "role": "输出",
+      "eval_hint": "典型收割与侧翼骚扰刺客，伤害面板经常不如长枪好看，重点看最后一击、切后排效率与阵亡控制"
+    },
+    {
+      "id": "hanzo",
+      "standard_name": "半藏",
+      "aliases": ["hanzo"],
+      "role": "输出",
+      "eval_hint": "高爆发一箭定音型输出，伤害总量可能偏低但有效击杀权重极高，别用机枪类的持续伤害标准喷他"
+    },
+    {
+      "id": "hudson",
+      "standard_name": "哈德逊",
+      "aliases": ["hudson", "哈德森"],
+      "role": "输出",
+      "eval_hint": "第6赛季新出的侦探侧翼输出（不是支援），靠抓钩机动、近中距霰弹爆发和烟雾控视野打游走，看单抓收割与切入节奏"
+    },
+    {
+      "id": "junkrat",
+      "standard_name": "狂鼠",
+      "aliases": ["junkrat", "老鼠", "炸弹鼠"],
+      "role": "输出",
+      "eval_hint": "封路破盾与高爆发范围伤害输出，面板伤害极易虚高，评价必须看击杀转化和地形封锁，不能光看伤害高就吹"
+    },
+    {
+      "id": "mei",
+      "standard_name": "美",
+      "aliases": ["mei", "小美"],
+      "role": "输出",
+      "eval_hint": "半功能型副坦气质的输出，核心价值在冰墙隔断前排、减速留人和极强自保，伤害偏低属于正常现象"
+    },
+    {
+      "id": "pharah",
+      "standard_name": "法老之鹰",
+      "aliases": ["pharah", "法鸡"],
+      "role": "输出",
+      "eval_hint": "立体空间压制与爆炸溅射输出，看拉扯枪线、压制后排和阵亡数，在多长枪环境下要兼顾生存效率"
+    },
+    {
+      "id": "reaper",
+      "standard_name": "死神",
+      "aliases": ["reaper"],
+      "role": "输出",
+      "eval_hint": "近身融坦与绕后收割输出，伤害通常可观且带自疗，重点看近距离击杀效率以及别盲目深入白给"
+    },
+    {
+      "id": "shion",
+      "standard_name": "死怨",
+      "aliases": ["shion"],
+      "role": "输出",
+      "eval_hint": "高机动摩托转点加双枪近中距爆发的输出，重点看突进收割、斩杀效率与闪避保命节奏"
+    },
+    {
+      "id": "sierra",
+      "standard_name": "西拉",
+      "aliases": ["sierra"],
+      "role": "输出",
+      "eval_hint": "靠锚点抓钩拉扯枪线、用标记追踪弹持续压制的机动输出，看立体点位压制和稳定的持续命中输出"
+    },
+    {
+      "id": "sojourn",
+      "standard_name": "索杰恩",
+      "aliases": ["sojourn", "索姐"],
+      "role": "输出",
+      "eval_hint": "兼具正面刷能和磁轨炮秒杀的全能核心输出，伤害和终结击杀理应双高，只刷坦不秒脆皮容易虚胖"
+    },
+    {
+      "id": "soldier-76",
+      "standard_name": "士兵：76",
+      "aliases": ["soldier: 76", "soldier-76", "士兵:76", "76", "爸爸"],
+      "role": "输出",
+      "eval_hint": "标准游走拉枪线持续输出，伤害和少量自疗面板通常很稳，重点看高台压制与有效击杀，别光给对面坦克刮痧"
+    },
+    {
+      "id": "symmetra",
+      "standard_name": "秩序之光",
+      "aliases": ["symmetra", "阿三", "印度妹"],
+      "role": "输出",
+      "eval_hint": "偏战术功能与正面融盾的输出，传送门带队转点价值无法靠面板体现，伤害起伏大，不能只看击杀数字"
+    },
+    {
+      "id": "torbjorn",
+      "standard_name": "托比昂",
+      "aliases": ["torbjorn", "矮子"],
+      "role": "输出",
+      "eval_hint": "防绕后与持续火力输出，炮台会带来很高的助攻和持续伤害，评价时看阵地防守与有效击杀，别被纯混助攻误导"
+    },
+    {
+      "id": "tracer",
+      "standard_name": "猎空",
+      "aliases": ["tracer", "闪光"],
+      "role": "输出",
+      "eval_hint": "顶级绕后牵制与收割刺客，面板伤害往往不高但牵制力极强，重点看低阵亡、切后排击杀和收残效率"
+    },
+    {
+      "id": "vendetta",
+      "standard_name": "斩仇",
+      "aliases": ["vendetta"],
+      "role": "输出",
+      "eval_hint": "巨剑近战与格挡剑气结合的搏斗型输出，看进场劈斩爆发、格挡吃伤节奏与近战存活，别当成远程点射位评估"
+    },
+    {
+      "id": "venture",
+      "standard_name": "探奇",
+      "aliases": ["venture", "钻地", "鼹鼠"],
+      "role": "输出",
+      "eval_hint": "近身钻地切入打一套爆发的搅局输出，面板伤害一般不如长枪，重点看秒脆皮能力、拉扯后排与脱战存活"
+    },
+    {
+      "id": "widowmaker",
+      "standard_name": "黑百合",
+      "aliases": ["widowmaker", "百合", "寡妇"],
+      "role": "输出",
+      "eval_hint": "纯一击必杀的远程狙击手，总伤害天然全场垫底，绝对禁止因为伤害低就判区，只看最后一击、爆头压制和低阵亡"
+    },
+    {
+      "id": "ana",
+      "standard_name": "安娜",
+      "aliases": ["ana", "奶奶"],
+      "role": "支援",
+      "eval_hint": "核心功能型主奶，除了稳定治疗量，更看重禁疗瓶、睡针打断、激素配合与自身生存，别拿纯奶量跟无功能奶妈死磕"
+    },
+    {
+      "id": "baptiste",
+      "standard_name": "巴蒂斯特",
+      "aliases": ["baptiste", "巴蒂"],
+      "role": "支援",
+      "eval_hint": "攻防一体的全能主奶，既要看群体治疗和维生力场保人，也应该有不错的补枪伤害，纯只奶不打枪会浪费强度"
+    },
+    {
+      "id": "brigitte",
+      "standard_name": "布丽吉塔",
+      "aliases": ["brigitte", "锤妹"],
+      "role": "支援",
+      "eval_hint": "保后排防狗的功能副奶，依赖鼓舞触发群体缓回和修理包保脆皮，重点看低阵亡、保C/保主奶能力，别嫌她爆发奶低"
+    },
+    {
+      "id": "doctrine",
+      "standard_name": "血律",
+      "aliases": ["doctrine"],
+      "role": "支援",
+      "eval_hint": "第5赛季新支援，靠权杖灌注贯穿奶/伤、无人机加攻速以及大招压血限给盾打功能增益，要综合看伤害治疗与进攻辅助价值"
+    },
+    {
+      "id": "illari",
+      "standard_name": "伊拉锐",
+      "aliases": ["illari", "太阳妹"],
+      "role": "支援",
+      "eval_hint": "偏输出型的奶棒支援，伤害理应明显高于常规辅助，治疗大头靠奶棒选位维持，别用传统保姆奶标准衡量她"
+    },
+    {
+      "id": "jetpack-cat",
+      "standard_name": "飞天猫",
+      "aliases": ["jetpack cat", "jetpack-cat", "猫", "猫猫"],
+      "role": "支援",
+      "eval_hint": "永久浮空且能用救生索空运队友的高机动功能支援，重点看团队机动拉扯、低阵亡与大招控场，别只看死板的站桩奶量"
+    },
+    {
+      "id": "juno",
+      "standard_name": "朱诺",
+      "aliases": ["juno", "太空妹"],
+      "role": "支援",
+      "eval_hint": "高机动群体加速与持续治疗支援，看加速环带节奏、鱼雷群奶补刀和极低阵亡，伤害偏低属于正常定位"
+    },
+    {
+      "id": "kiriko",
+      "standard_name": "雾子",
+      "aliases": ["kiriko", "狐狸"],
+      "role": "支援",
+      "eval_hint": "顶级生存与净化功能支援，铃铛救命、狐狸大招提速和极低阵亡是核心，苦无侧翼骚扰是加分项，别只死盯纯奶量"
+    },
+    {
+      "id": "lifeweaver",
+      "standard_name": "生命之梭",
+      "aliases": ["lifeweaver", "花男"],
+      "role": "支援",
+      "eval_hint": "偏防守保人的主奶，治疗量通常很高但进攻伤害很低，重点看低阵亡和救人拉扯，别因为伤害低就无脑喷他混"
+    },
+    {
+      "id": "lucio",
+      "standard_name": "卢西奥",
+      "aliases": ["lucio", "dj", "滑板鞋"],
+      "role": "支援",
+      "eval_hint": "核心加速节奏型副奶，治疗量天然低于主奶，绝对不能因为奶量低就判区，重点看加速带队、音障保人和骚扰存活"
+    },
+    {
+      "id": "mercy",
+      "standard_name": "天使",
+      "aliases": ["mercy", "奶妈"],
+      "role": "支援",
+      "eval_hint": "纯功能增伤与拉人支援，伤害基本为零、治疗量也未必需要第一，核心只看蓝线增伤贡献、复活价值和极低阵亡"
+    },
+    {
+      "id": "mizuki",
+      "standard_name": "瑞稀",
+      "aliases": ["mizuki"],
+      "role": "支援",
+      "eval_hint": "偏团战乱斗的近中距灵气治疗与锁链控制支援，越打灵气奶量越高，重点看团战续航、锁链控人与结界保团能力"
+    },
+    {
+      "id": "moira",
+      "standard_name": "莫伊拉",
+      "aliases": ["moira", "莫姨", "吸吸奶"],
+      "role": "支援",
+      "eval_hint": "纯数值续航型支援，没有任何团队功能性，伤害和治疗双高才是及格线，千万别因为数据好看就盲目吹，也要防只吸不奶"
+    },
+    {
+      "id": "sombra",
+      "standard_name": "黑影",
+      "aliases": ["sombra", "隐身妹"],
+      "role": "支援",
+      "eval_hint": "第5赛季已正式重做为支援位（不再是输出），核心看赛博空间区域治疗削弱、在线修复、EMP破盾开团与控资源，别按纯主奶或旧版纯刺客标准误判"
+    },
+    {
+      "id": "wuyang",
+      "standard_name": "无漾",
+      "aliases": ["wuyang"],
+      "role": "支援",
+      "eval_hint": "兼具控水珠远程消耗、翻江浪增疗与大招保人的攻防支援，看增疗衔接、保核爆发和一定的远程补伤害能力"
+    },
+    {
+      "id": "zenyatta",
+      "standard_name": "禅雅塔",
+      "aliases": ["zenyatta", "和尚"],
+      "role": "支援",
+      "eval_hint": "典型高伤易伤副奶，治疗量通常全场偏低是常态，绝对别只拿奶量低喷他，重点看乱球易伤贡献、高伤害击杀与别频繁暴毙"
+    }
+  ]
+}

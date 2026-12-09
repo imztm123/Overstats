@@ -725,11 +725,15 @@ def render_shiqu_image(result: Dict[str, Any], generated_at: str = "") -> Render
         hero = _to_half_width_punct(str(item.get("hero", "未知英雄"))).replace("、", "/")
         comment = _normalize_llm_text(str(item.get("comment", "")))
         res_color = RESULT_COLORS.get(res, RESULT_COLORS["未知"])
+        # 位置标签：只读本地英雄表 enrich 出来的 hero_role（同位置已去重），
+        # 不从模型点评文本里抠，避免模型把位置说错、或标签与英雄对不上。
+        role_label = str(item.get("hero_role") or "").strip()
+        role_text = f"[{role_label}] " if role_label and "未知" not in role_label else ""
         segs = [
             (_add_num_spacing(f"第{idx}局: "), HERO_COLOR),
             (res, res_color),
             (" ", SEP_COLOR),
-            (f"{hero}: ", HERO_COLOR),
+            (f"{role_text}{hero}: ", HERO_COLOR),
             (comment, BODY_COLOR),
         ]
         add_seg_line(segs, f_body, gap_before=8)
