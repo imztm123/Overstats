@@ -69,6 +69,9 @@ from .render import (
     _text_width,
 )
 
+# 英雄位置元数据（res/hero_meta.json + query_tool.roleType 双层兜底），与「是区吗」共用同一单例
+from ..hero_meta import get_hero_meta
+
 
 MATCH_STATS_DB = IDPoolDB()
 GAME_TIME_GUID = "603482350067646497"
@@ -415,7 +418,9 @@ def _hero_stat_rows(
     for raw_guid, raw_value in stat_map.items():
         guid = str(raw_guid)
         attr = attr_lookup.get(guid, {})
-        label = str(attr.get("valueText") or guid)
+        # 未知统计项（新版本新增的统计 GUID）不要直接暴露 18 位 GUID，
+        # 否则喂给模型的文本会出现「* 603482350067646495：12」这种无法理解的噪声。
+        label = str(attr.get("valueText") or "").strip() or f"未知统计项({guid[-4:]})"
         value_type = str(attr.get("valueType") or "")
         compare = compare_map.get(guid) or {}
         ratio = None
@@ -1358,6 +1363,37 @@ def calculate_match_scores(match_data: dict[str, Any]) -> dict[str, int]:
         return {"anti_pressure": 0, "teamwork": 0, "aggressiveness": 0, "match_quality": 0}
 
 
+_ROLE_CN_BY_TYPE = {"tank": "重装", "dps": "输出", "healer": "支援"}
+
+
+def _hero_role_cn(config: Dict[str, Any], hero: Dict[str, Any]) -> str:
+    """单个英雄的中文位置：优先 hero_meta.json，未收录时用 query_tool 的 roleType 兜底。"""
+    if not isinstance(hero, dict):
+        return ""
+    hero_info = _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
+    name = str(hero_info.get("name") or "").strip()
+    if name:
+        resolved = get_hero_meta().resolve(name)
+        if resolved.is_known:
+            return resolved.role
+    return _ROLE_CN_BY_TYPE.get(str(hero_info.get("roleType") or "").strip().lower(), "")
+
+
+def _player_roles_cn(config: Dict[str, Any], player: Dict[str, Any]) -> List[str]:
+    """该玩家本局用过的位置（按英雄出现顺序去重，供概览表「位置」列使用）。"""
+    roles: List[str] = []
+    for hero in (player.get("heroList") or []):
+        role = _hero_role_cn(config, hero)
+        if role and role not in roles:
+            roles.append(role)
+    if not roles:
+        # 没有分英雄明细时，退回玩家主英雄的位置
+        role = _hero_role_cn(config, {"heroGuid": player.get("heroGuid"), "heroId": player.get("heroId")})
+        if role:
+            roles.append(role)
+    return roles
+
+
 def generate_match_summary_text(match_data: dict[str, Any], target_player_id: str) -> str:
     config = _load_ow_config()
     map_info = _find_map(config, match_data.get("mapGuid"))
@@ -1376,8 +1412,8 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
         "",
     ]
     header = (
-        "| 玩家 | 英雄 | 击杀 | 助攻 | 死亡 | 最终击杀 | 目标时间 | 英雄伤害 | 承伤 | 治疗 | 吃疗 | 格挡 |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 玩家 | 位置 | 英雄 | 击杀 | 助攻 | 死亡 | 最终击杀 | 目标时间 | 英雄伤害 | 承伤 | 治疗 | 吃疗 | 格挡 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     )
 
     def team_block(player_list: Sequence[dict[str, Any]], team_name: str) -> list[str]:
@@ -1387,11 +1423,14 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
             display_name = f"* {name}" if name == target_player_id else name
             hero_info = _resolve_player_hero(config, player)
             hero_name = hero_info.get("name") or "未知英雄"
+            # 换位玩家按出现顺序去重拼接（如「重装/支援」），避免与下方详表冲突
+            role_text = "/".join(_player_roles_cn(config, player)) or "未知"
             block.append(
                 "| "
                 + " | ".join(
                     [
                         display_name,
+                        role_text,
                         hero_name,
                         str(player.get("kill", 0)),
                         str(player.get("assist", 0)),
@@ -1415,14 +1454,17 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
     return "\n".join(lines)
 
 
+
 def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], target_player_id: str) -> str:
     config = _load_ow_config()
     lines = ["[全员英雄详细]", "以下数据来自各玩家公开的同场对局详细。", ""]
+    meta = get_hero_meta()
     for player in all_player_details:
         team_tag = "[队友]" if player.get("team_type") == "teammate" else "[对手]"
         player_name = str(player.get("name") or "未知玩家")
+        is_focus = player_name == target_player_id
         label = f"{team_tag} {player_name}"
-        if player_name == target_player_id:
+        if is_focus:
             label += "（焦点）"
         lines.append(label)
         hero_list = list(player.get("heroList") or [])
@@ -1430,10 +1472,15 @@ def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], t
             lines.append("（没有英雄详细）")
             lines.append("")
             continue
-        for hero in hero_list:
+        # 焦点玩家本局通常只玩 1~3 个英雄，全部带上判区口径（极端情况截断到 4 个）；
+        # 其余 11 人只给精简位置标签，避免上下文过长。
+        hint_budget = 4 if is_focus else 0
+        for idx, hero in enumerate(hero_list):
             hero_info = _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
-            hero_name = hero_info.get("name") or f"未知英雄（{hero.get('heroGuid') or hero.get('heroId')}）"
-            lines.append(f"- 英雄：{hero_name}")
+            clean_name = str(hero_info.get("name") or "").strip()
+            hero_name = clean_name or f"未知英雄（{hero.get('heroGuid') or hero.get('heroId')}）"
+            tag = meta.resolve(clean_name or hero_name).to_prompt_tag(include_hint=is_focus and idx < hint_budget)
+            lines.append(f"- 英雄：{hero_name}{tag}")
             for row in _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {}):
                 avg_suffix = f"（均值 {row['avg_text']}）" if row.get("avg_text") not in {"", "-"} else ""
                 lines.append(f"  * {row['label']}：{row['value_text']}{avg_suffix}")

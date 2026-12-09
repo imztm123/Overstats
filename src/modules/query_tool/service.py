@@ -395,6 +395,21 @@ class QueryToolModule:
 
             merged_config = normalize_query_tool_config(merged_config)
 
+            # 任务一 C：英雄/地图表变更提示。大版本更新后新英雄/新地图由远端表带进来，
+            # 素材（头像/地图图）由后台 warmup 自动补下载；此处只提示变化，避免使用者困惑
+            # 为何新英雄显示「未知英雄」（进程内缓存需重启才刷新）。
+            _local_heroes = len(local_config.get("heroList") or [])
+            _live_heroes = len(merged_config.get("heroList") or [])
+            _local_maps = len(local_config.get("mapList") or [])
+            _live_maps = len(merged_config.get("mapList") or [])
+            if _live_heroes != _local_heroes or _live_maps != _local_maps:
+                print(
+                    f"[overstats] 英雄/地图表已更新：heroList {_local_heroes}→{_live_heroes}，"
+                    f"mapList {_local_maps}→{_live_maps}；素材将在后台自动补下载。"
+                    f"（运行期使用进程内缓存，大版本更新后建议 /ow重启后端 以立即生效）",
+                    flush=True,
+                )
+
             try:
                 write_query_tool(merged_config)
             except Exception as exc:

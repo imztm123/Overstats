@@ -63,7 +63,7 @@ except ModuleNotFoundError:  # pragma: no cover
     )
     from src.modules.llm_call_status import shiqu_llm_status
 
-from .hero_meta import HeroMetaRegistry
+from ..hero_meta import get_hero_meta
 
 
 logger = logging.getLogger("overstats.shiqu")
@@ -78,37 +78,7 @@ except Exception:
 HERO_DICT = {h["heroGuid"]: {"name": h["name"], "role": h["roleType"]} for h in _QTOOL.get("heroList", [])}
 MAP_DICT = {m["guid"]: m["name"] for m in _QTOOL.get("mapList", [])}
 
-# ── 英雄位置/口径元数据（res/hero_meta.json 主表 + query_tool roleType 兜底）──
-_QT_ROLE_CN = {"tank": "重装", "dps": "输出", "healer": "支援"}
-_HERO_META: "HeroMetaRegistry | None" = None
-
-
-def _hero_meta_fallback_roles() -> Dict[str, str]:
-    """用 query_tool.json 的 heroList.name → 中文位置，作为 hero_meta.json 未收录时的兜底。"""
-    roles: Dict[str, str] = {}
-    for item in _QTOOL.get("heroList", []) or []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        role_cn = _QT_ROLE_CN.get(str(item.get("roleType") or "").strip().lower())
-        if name and role_cn:
-            roles.setdefault(name, role_cn)
-    return roles
-
-
-def get_hero_meta() -> HeroMetaRegistry:
-    """模块级单例：首次调用读盘一次，之后全程复用（避免每条指令重复读文件）。"""
-    global _HERO_META
-    if _HERO_META is None:
-        try:
-            _HERO_META = HeroMetaRegistry(
-                resolve_resource_dir() / "hero_meta.json",
-                fallback_roles=_hero_meta_fallback_roles(),
-            )
-        except Exception as exc:  # 文件缺失/损坏都不阻断主流程，降级为未知兜底
-            logger.warning("[shiqu] 英雄元数据加载失败，降级为未知兜底：%s", exc)
-            _HERO_META = HeroMetaRegistry(Path("/nonexistent/hero_meta.json"))
-    return _HERO_META
+# 英雄位置/口径元数据单例由 src/modules/hero_meta.py 统一提供（与 AI 锐评共用）
 
 
 _ATTR_TEXT_TO_GUID: Dict[str, str] = {}

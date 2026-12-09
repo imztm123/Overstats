@@ -1,7 +1,7 @@
 """守望先锋英雄元数据注册表：位置（重装/输出/支援）与判区口径的权威来源。
 
-用途：给「是区吗」的模型上下文注入确定性位置标签，避免大模型按过期记忆
-把英雄位置判错（重做改位、新英雄、国服译名等情况）。
+用途：给模型上下文注入确定性位置标签，避免大模型按过期记忆把英雄位置判错
+（重做改位、新英雄、国服译名等情况）。「是区吗」与单局「AI 锐评」共用本模块。
 
 数据来源优先级（双层兜底）：
 1. ``res/hero_meta.json`` —— 主表，含中文位置、别名、判区口径 ``eval_hint``；
@@ -15,7 +15,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Dict, Iterable
 
 logger = logging.getLogger("overstats.hero_meta")
 
@@ -298,15 +298,61 @@ class HeroMetaRegistry:
         return "\n".join(lines)
 
 
-if __name__ == "__main__":
-    # 本地自测：python -m src.modules.dashen_shiqu.hero_meta（在后端根目录执行）
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
-    from ..font_resolver import resolve_resource_dir
+# ── 模块级单例 + query_tool 兜底表（「是区吗」与「AI 锐评」共用，避免各自读盘）──
 
-    reg = HeroMetaRegistry(
-        resolve_resource_dir() / "hero_meta.json",
-        fallback_roles={"温斯顿": "重装"},
-    )
-    for name in ("温斯顿", "D.Va", "天使", "破障者", "未来第56号新英雄"):
+_QT_ROLE_CN = {"tank": "重装", "dps": "输出", "healer": "支援"}
+_HERO_META: "HeroMetaRegistry | None" = None
+
+
+def _resource_dir() -> Path:
+    """与其它模块一致：优先用 font_resolver 的统一资源目录解析。"""
+    try:
+        from .font_resolver import resolve_resource_dir
+
+        return resolve_resource_dir()
+    except Exception:  # pragma: no cover - 极端情况下回退到相对路径
+        return Path(__file__).resolve().parents[2] / "res"
+
+
+def query_tool_fallback_roles() -> Dict[str, str]:
+    """用 res/query_tool.json 的 heroList.name → 中文位置，作为 hero_meta.json 未收录时的兜底。"""
+    path = _resource_dir() / "query_tool.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    roles: Dict[str, str] = {}
+    for item in data.get("heroList", []) or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        role_cn = _QT_ROLE_CN.get(str(item.get("roleType") or "").strip().lower())
+        if name and role_cn:
+            roles.setdefault(name, role_cn)
+    return roles
+
+
+def get_hero_meta() -> "HeroMetaRegistry":
+    """模块级单例：首次调用读盘一次，之后全程复用（「是区吗」与「AI 锐评」共享同一实例）。"""
+    global _HERO_META
+    if _HERO_META is None:
+        try:
+            _HERO_META = HeroMetaRegistry(
+                _resource_dir() / "hero_meta.json",
+                fallback_roles=query_tool_fallback_roles(),
+            )
+        except Exception as exc:  # 文件缺失/损坏都不阻断主流程，降级为未知兜底
+            logger.warning("[overstats] 英雄元数据加载失败，降级为未知兜底：%s", exc)
+            _HERO_META = HeroMetaRegistry(Path("/nonexistent/hero_meta.json"))
+    return _HERO_META
+
+
+if __name__ == "__main__":
+    # 本地自测：python -m src.modules.hero_meta（在后端根目录执行）
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+
+    reg = get_hero_meta()
+    for name in ("温斯顿", "D.Va", "骇灾", "天使", "未来第56号新英雄"):
         r = reg.resolve(name)
-        print(f"{name:10} -> {r.to_prompt_tag()}  source={r.source}")
+        print(f"{name:10} -> {r.to_prompt_tag()[:50]}  source={r.source}")
+
