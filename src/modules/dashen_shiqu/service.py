@@ -290,6 +290,36 @@ def _match_result_for_index(matches: Optional[list], idx: int) -> Optional[str]:
     return {1: "胜", 0: "平", -1: "负"}.get(ret)
 
 
+# 英文局号兜底清洗：Game 1 / Game2 / game #3 → 第N局。
+# 前后加边界，避免误伤含 "game" 的战网 ID（如 GameOver#1234 里的 game 后面没有数字，
+# 或 xxxgame12 这类连续字母数字串）。
+_GAME_NUM_RE = re.compile(r'(?<![A-Za-z0-9_])game\s*#?\s*(\d{1,2})(?!\d)', re.IGNORECASE)
+
+
+def _cn_game_number(text: Any) -> str:
+    """把文本里的英文局号统一成中文「第N局」（模型不听话时的最后一道保险）。"""
+    if text is None:
+        return ""
+    raw = str(text)
+    if not raw:
+        return raw
+    return _GAME_NUM_RE.sub(lambda m: f"第{int(m.group(1))}局", raw)
+
+
+def _count_mc_items(raw_text: str) -> int:
+    """尽量从原始返回里数出 mc 数组长度（解析失败时退化为正则计数，仅供诊断）。"""
+    if not raw_text:
+        return 0
+    data = _extract_json_object(raw_text)
+    if isinstance(data, dict):
+        mc = data.get("mc")
+        if isinstance(mc, list):
+            return len(mc)
+        if isinstance(mc, str):
+            return -1  # -1 表示 mc 退化成了字符串（结构跑偏）
+    return -1
+
+
 def _normalize_result(data: dict, target_id: str, matches: Optional[list] = None) -> dict:
     """把模型返回的「最小 JSON」（仅评分+点评）与本地可确定的事实字段合并。
 
@@ -309,11 +339,19 @@ def _normalize_result(data: dict, target_id: str, matches: Optional[list] = None
     if not isinstance(tm_raw, list):
         tm_raw = []
 
+    # ④ 数量兜底（仅告警，不自动重试）：模型偶尔只写第 1 局，其余局会被补成「暂无点评。」
+    expect = len(matches or [])
+    if expect and len(mc_raw) < expect:
+        logger.warning(
+            f"[shiqu] 逐局点评条数不足：模型只给了 {len(mc_raw)}/{expect} 条，"
+            f"其余 {expect - len(mc_raw)} 局将显示「暂无点评。」（检查提示词或模型是否偷懒）"
+        )
+
     match_comments = []
     for i, m in enumerate(matches or [], start=1):
         raw = mc_raw[i - 1] if i - 1 < len(mc_raw) else None
         # 容错：mc 项可能是纯文本字符串，也可能是 {"c": "..."} 字典
-        comment = raw.get("c") if isinstance(raw, dict) else raw
+        comment = _cn_game_number(raw.get("c") if isinstance(raw, dict) else raw)
         res = _match_result_for_index(matches, i) or "未知"
         hero = _focus_heroes_for_match(m, target_id) or "未知英雄"
         # 位置标签由本地英雄表 enrich 得出（按 / 拆分多英雄、同位置去重），
@@ -340,7 +378,7 @@ def _normalize_result(data: dict, target_id: str, matches: Optional[list] = None
             "name": name,
             "score": tm_score,
             "verdict": _score_rule(tm_score)["canonical"],
-            "comment": str(c or "暂无点评。").strip(),
+            "comment": str(_cn_game_number(c) or "暂无点评。").strip(),
             "games": max(1, int(cnt)),
         })
 
@@ -348,9 +386,9 @@ def _normalize_result(data: dict, target_id: str, matches: Optional[list] = None
         "target_id": str(target_id),
         "score": score,
         "verdict": _score_rule(score)["canonical"],
-        "summary": str(data.get("sum") or "暂无数据概况。").strip(),
+        "summary": str(_cn_game_number(data.get("sum")) or "暂无数据概况。").strip(),
         "match_comments": match_comments,
-        "overall_comment": str(data.get("ov") or "暂无综合评价。").strip(),
+        "overall_comment": str(_cn_game_number(data.get("ov")) or "暂无综合评价。").strip(),
         "teammate_comments": teammate_comments,
     }
 
@@ -802,14 +840,18 @@ _DEATH_GUID = "603482350067646506"
 def _fmt_hero_line(seg, db, *, hero_hint: bool = False) -> str:
     """把单个英雄分段格式化为行协议：
 
-      h=英雄[位置:xx | 口径:...] t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中 cr=暴击 heal=治疗 save=拯救
+      h=英雄[位置:xx] t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中 cr=暴击 heal=治疗 save=拯救
       [特殊命中率=val ...] | ref:同义参考值
 
     英雄自身字段按 per-10min 归一化（与 normalize_stat_value 口径一致）。
     普通字段用短键；该英雄的特殊命中率字段（ALLOWED_SPECIAL_BY_HERO）以中文名原样给出，
     避免跨英雄歧义。ref 为同英雄分段参考中位数（build_broad_reference_map），仅含真实出现字段。
 
-    ``hero_hint``：是否为被评价的主角。主角注入「位置 + 判区口径」，路人只给位置（省 token）。
+    位置标签：行内**一律只给短标签** ``[位置:重装]``，不带判区口径。
+    口径集中在 user_prompt 顶部的「主角英雄口径参考」区块（同英雄只出现一次），
+    避免 12 局里反复拼几十字口径把上下文撑爆、稀释「逐局必须写满」的结构约束。
+
+    ``hero_hint`` 保留但默认 False：仅当调用方明确需要行内口径时才置 True（当前无调用方）。
     """
     hg = str(seg.get("hero_guid", ""))
     hn = HERO_DICT.get(hg, {}).get("name", "?")
@@ -969,13 +1011,12 @@ def _fmt_match_block(m: dict, target_id: str, idx: int, db) -> str:
     lines = [f"第{idx}局|{res}|{MAP_DICT.get(map_guid, '?')}|{score_line}"]
     for p, segs, pos in _compact_label_players(tm):
         name = str(p.get("name", "?"))
-        # 只有被评价的主角开「位置+口径」，其余路人只给位置，避免上下文臃肿
-        is_target = (name == target_id)
-        display = f"*{name}" if is_target else name
+        display = f"*{name}" if name == target_id else name
         pr = _compute_pr(p, enemy_total_deaths)
         lines.append(f"{pos}|{display}|{pr * 100:.1f}%")
         for seg in segs:
-            lines.append(_fmt_hero_line(seg, db, hero_hint=is_target))
+            # 行内只保留短位置标签；主角口径集中在 user_prompt 顶部区块
+            lines.append(_fmt_hero_line(seg, db))
     return "\n".join(lines)
 
 
@@ -1062,7 +1103,10 @@ def _build_metaphor_text() -> str:
 
 def _build_system_prompt() -> str:
     """常驻、与具体对局无关的内容，放入 system（可被 prompt caching 命中）。"""
-    return f"""[VERSION_FACTS] 版本事实与判区规则
+    return f"""[ROLE] 角色与语气
+你是一位资深竞技游戏玩家兼数据分析师，用「脱口秀式毒舌」风格复盘对局数据。戏谑、犀利、阴阳怪气但不恶意，保持损友亲切感；善用反讽、夸张、反转；大量使用游戏黑话与生活化比喻混搭，可理解并创造新比喻；对好的部分赞赏，差的部分指出。
+
+[VERSION_FACTS] 版本事实与判区规则
 输入战绩中每个英雄后方的方括号标签（如 [位置:支援 | 口径:...]）是当前游戏版本的唯一真实基准，生成锐评时必须严格遵守：
 1. 位置铁律（强覆盖旧记忆）：英雄属于重装、输出还是支援，必须 100% 以 [位置:...] 为准。哪怕和你印象里的旧版本完全不同（比如英雄重做改位、新英雄实装），也必须无条件服从输入标签，严禁按自己原本的记忆篡改或硬拗。
 2. 未知英雄兜底：如果某位英雄标着 [位置:未知，严禁猜测]，点评时绝不能提他的位置，也不要瞎编他的技能特点，直接盯着胜率、场均阵亡、击杀、伤害或治疗这些纯数字开火就行。
@@ -1075,9 +1119,6 @@ def _build_system_prompt() -> str:
 [OBJECTIVE] 任务
 严格基于提供的原始对局数据，对焦点玩家及其好友复盘点评，只输出一个纯 JSON 对象（禁止 markdown / 代码块 / 注释 / JSON 外任何文字）。英雄名、胜负、好友名、同场次数等本可由数据确定的字段不要输出，由系统本地填充；你只需给出评分与点评。
 
-[CONSTRAINTS] 硬约束
-1. 只评游戏数据，不评外貌/私生活/人品；不引战、不歧视、不聊外挂代练；不编造数据；不跨职责/跨英雄比较；高光必夸，差局调侃；胜负不影响评分。
-2. 仅描述已发生事件，禁止反事实推演或假设性陈述。
 
 [WORKFLOW] 评分规则
 步骤一 职责核心指标：
@@ -1102,15 +1143,17 @@ def _build_system_prompt() -> str:
 1. 覆盖全部好友，score≥50夸，<50调侃；
 2. 仅基于比赛数据，胜负不影响评价；缺数据保守评价。
 
-[ROLE] 角色与语气
-你是一位资深竞技游戏玩家兼数据分析师，用「脱口秀式毒舌」风格复盘对局数据。戏谑、犀利、阴阳怪气但不恶意，保持损友亲切感；善用反讽、夸张、反转；大量使用游戏黑话与生活化比喻混搭，可理解并创造新比喻；对好的部分赞赏，差的部分指出。
 
+[CONSTRAINTS] 硬约束
+1. 只评游戏数据，不评外貌/私生活/人品；不引战、不歧视、不聊外挂代练；不编造数据；不跨职责/跨英雄比较；高光必夸，差局调侃；胜负不影响评分。
+2. 仅描述已发生事件，禁止反事实推演或假设性陈述。
+3. 提及对局编号一律用中文「第N局」（第1局、第2局…），严禁出现 Game 1 / Game1 / G1 等英文或缩写写法；英雄名照抄输入的中文名，不要翻译成英文。
 [OUTPUT] 输出格式
 只输出一个 JSON 对象，禁止 markdown、代码块、注释与 JSON 外的任何文字。字段一律用下方短键（不要长键名）。字符串用中文、简练；禁止英文双引号，引用一律用「」或『』；emoji 按上限使用。不要输出尾随逗号，字符串内的双引号请转义为 \\"。
 顶层对象（全部必填）：
 - "sc": 整数 0-100（基准 55），焦点玩家总评分
 - "sum": 字符串，数据概况（≥200 字，客观详尽，覆盖段位/职责/整体数据走向）
-- "mc": 数组，逐局点评，第 1 条对应第 1 局、依次排列；每项是该局纯文本点评（≥80 字；异常局写「数据缺失，无法评价」）；长度必须等于对局数
+- "mc": 数组，逐局点评，第 1 条对应第 1 局、依次排列；每项是该局纯文本点评（≥80 字；异常局写「数据缺失，无法评价」）；长度必须严格等于输入给出的「对局数」，一条都不能少（例：12 局就必须给 12 条）；严禁只写第 1 局、严禁把多局合并成一整段、严禁把逐局内容写进 "ov"。
 - "ov": 字符串，综合评价（≥400 字，精准比喻 + 高光与拉胯极端对比 + 细节画面感 + 调侃收尾）
 - "tm": 数组，好友点评，第 1 项对应 friends 列表第 1 位、依次排列；长度必须等于好友数（无好友时输出空数组 []）；每项为 {{"ts": 整数 0-100（≥50 夸、<50 调侃）, "c": 点评（≥60 字）}}
 括号必须配平：mc 与 tm 数组写完最后一项后，先用 ] 闭合数组，再写后面的字段（例如 mc 闭合后才写 ov、tm）。切勿在数组内部直接写 "ov"、"tm" 这类键值对。
@@ -1118,16 +1161,76 @@ def _build_system_prompt() -> str:
 {{"sc":72,"sum":"...","mc":["第1局点评","第2局点评"],"ov":"...","tm":[{{"ts":60,"c":"..."}}]}}"""
 
 
+def _target_hero_brief(matches: list, target_id: str) -> str:
+    """主角本批对局涉及的英雄去重后，集中列出「位置 + 判区口径」。
+
+    目的：同一玩家 12 局常连打同一个英雄，若每局 h= 行都重复几十字口径，
+    上下文会被撑爆并稀释「逐局必须写满 N 条」的结构约束。这里每个英雄只出现一次，
+    行内只保留 ``[位置:xx]`` 短标签。
+    """
+    seen: Dict[str, int] = {}
+    for m in matches or []:
+        detail_data = (m.get("detail", {}) or {}).get("data") or {}
+        for p in detail_data.get("teammateList", []) or []:
+            if not isinstance(p, dict) or str(p.get("name", "")) != target_id:
+                continue
+            heroes = _hero_names_for_player(p)
+            for hn in heroes:
+                if hn and hn not in seen:
+                    seen[hn] = seen.get(hn, 0) + 1
+    if not seen:
+        return ""
+    meta = get_hero_meta()
+    lines: List[str] = []
+    for hn in seen:
+        r = meta.resolve(hn)
+        if not r.is_known:
+            lines.append(f"- {hn}（位置未知，严禁猜测）")
+        elif r.eval_hint:
+            lines.append(f"- {hn}（{r.role}）：{r.eval_hint}")
+        else:
+            lines.append(f"- {hn}（{r.role}）：暂无口径，按该位置通用指标判断")
+    return "\n".join(lines)
+
+
+def _hero_names_for_player(player: dict) -> List[str]:
+    """取单个玩家本局用过的英雄中文名（按出现顺序去重）。"""
+    heroes: List[str] = []
+    hl = player.get("_heroList")
+    if isinstance(hl, list):
+        for e in hl:
+            if not isinstance(e, dict):
+                continue
+            hg = str(e.get("heroId") or e.get("heroGuid") or "")
+            hn = HERO_DICT.get(hg, {}).get("name")
+            if hn and hn not in heroes:
+                heroes.append(hn)
+    if not heroes:
+        hn = HERO_DICT.get(str(player.get("heroGuid") or ""), {}).get("name")
+        if hn:
+            heroes.append(hn)
+    return heroes
+
+
 def _build_user_prompt(matches: list, target_id: str, db: Optional[IDPoolDB] = None) -> str:
-    """动态内容：焦点玩家、好友、压缩后的行协议比赛数据、修辞库。"""
+    """动态内容：焦点玩家、好友、主角英雄口径、压缩后的行协议比赛数据、修辞库。"""
     match_text = "\n\n".join(_fmt_match_block(m, target_id, i + 1, db) for i, m in enumerate(matches))
     friend_names = _compute_friend_list(matches, target_id)
     friends_line = ", ".join(friend_names) if friend_names else "无"
+    match_count = len(matches or [])
+    hero_brief = _target_hero_brief(matches, target_id)
+    hero_brief_block = f"""
+[主角英雄口径参考]
+{hero_brief}
+""" if hero_brief else ""
     return f"""target_id={target_id}
 
 friends={friends_line}
 
-⚠️ 下方每个英雄名后的方括号是该版本权威事实标注（位置/口径），点评必须严格遵守，严禁按旧版本记忆改写或忽略。
+对局数={match_count}；mc 必须正好 {match_count} 条（第 k 条对应第 k 局），严禁只写第 1 局、严禁合并成一整段、严禁把逐局内容并进 ov。
+提及对局编号一律写「第N局」（第1局、第2局…），禁止 Game 1 / Game1 / G1 等英文或缩写写法。
+{hero_brief_block}
+⚠️ 下方每个英雄名后的方括号是该版本权威位置标注，点评必须严格遵守，严禁按旧版本记忆改写或忽略。行内只给位置，判区口径见上方「主角英雄口径参考」。
 
 字段说明：pos=位置 p=玩家ID（*前缀为焦点玩家） pr=消灭参与率；h=英雄（其后方括号为权威位置标注） t=时长(秒) k=消灭 d=阵亡 f=最后一击 s=单独消灭 acc=命中率 cr=暴击率 heal=治疗 save=拯救；ref=同英雄参考值，字段同义。英雄行可附加该英雄特殊命中率字段（如 螺旋飞弹命中率、辅助攻击模式命中率），以中文名给出，ref 同义。胜负以焦点玩家所在阵营为准。
 
@@ -1615,6 +1718,13 @@ class ShiquModule:
                 call_count += 1
                 last_text = await _call_llm(system_prompt, user_prompt) or ""
                 result = _parse_llm_json_result(last_text, full_id, matches=details) if last_text else None
+                # 诊断：模型这次到底写了几条逐局点评（排查「只有第1局」类问题的第一手证据）
+                _mc_n = _count_mc_items(last_text)
+                print(
+                    f"[diag][llm] attempt={attempt}/{max_attempts} raw_len={len(last_text or '')} "
+                    f"mc_items={_mc_n} expect={len(details or [])} ok={bool(result)}",
+                    flush=True,
+                )
                 if result:
                     break
                 logger.warning(f"[shiqu] LLM 尝试 {attempt}/{max_attempts} 失败，准备重试")
