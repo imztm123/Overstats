@@ -84,7 +84,7 @@ OW_GUESS_ASSET_ROOT = 'ow_guess_assets'
 # ======================= Dashen Season ===================== #
 # 自动取 max(DASHEN_CURRENT_SEASON, AIEvaluateConfig[*].seasonIdList)；
 # 与插件面板 dashen_current_season 默认值保持一致；新赛季开启后两处一起改。
-DASHEN_CURRENT_SEASON = 24
+DASHEN_CURRENT_SEASON = 26
 DASHEN_HISTORY_START_SEASON = 15
 
 # ======================= OW Hero Leaderboard =============== #
