@@ -76,3 +76,6 @@ api_test_data.json
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# query_tool 运行期缓存（启动时由远端表生成，不入库）
+res/query_tool.runtime.json
