@@ -7,6 +7,18 @@ ROLE_GUIDS = {
     972777519512029262: "dps",
     972777519512029265: "healer",
 }
+RANKED_QUEUE_GUIDS = {
+    445856363109679818: "open",  # Season 18 report
+    445856363109679821: "preset",  # Season 20 report
+    445856363109679822: "open",  # Season 20 report
+    445856363109679825: "stadium",  # Season 16 report
+    445856363109679850: "stadium",  # Season 18 report
+    445856363109679852: "stadium",  # Season 20 report
+    445856363109679912: "preset",
+    445856363109679913: "open",
+}
+ROLE_ALIASES = {label: role for role, label in ROLE_LABELS.items()}
+ROLE_ALIASES.update({"damage": "dps", "support": "healer", "坦克": "tank"})
 QUEUE_MODES = {
     "sportpreset": "preset", "preset": "preset", "预设职责": "preset",
     "sportopen": "open", "open": "open", "开放职责": "open",
@@ -22,10 +34,17 @@ def queue_mode(value):
     return QUEUE_MODES.get(str(value or "").strip().casefold())
 
 
+def ranked_queue_guid(value):
+    raw = str(value or "").strip().casefold()
+    try:
+        return RANKED_QUEUE_GUIDS.get(int(raw, 16 if raw.startswith("0x") else 10))
+    except ValueError:
+        return None
+
+
 def normalize_rank_role(value):
     role = str(value or "").strip().casefold()
-    if role == "support":
-        return "healer"
+    role = ROLE_ALIASES.get(role, role)
     if role in ROLE_LABELS or role == "open":
         return role
     try:
@@ -49,10 +68,11 @@ def rank_card_track(card, scope):
                  if (role := normalize_rank_role(card.get(field)))), None)
     mode = card.get("gameMode") or card.get("game_mode")
     queue = queue_mode(mode)
+    mode_key = str(mode or "").strip().casefold()
     if scope == "stadium":
-        return ("stadium", role) if queue in (None, "stadium") and role in ROLE_LABELS else (None, role)
+        return ("stadium", role) if (queue == "stadium" or not mode_key) and role in ROLE_LABELS else (None, role)
     if queue == "open":
         return "open", "open"
-    if (queue is None and str(mode or "").strip().casefold() in {"", "sport"}) or queue == "preset":
+    if (queue is None and mode_key in {"", "sport"}) or queue == "preset":
         return "open" if role == "open" and queue is None else "preset", role
     return None, role

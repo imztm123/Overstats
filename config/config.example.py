@@ -88,7 +88,7 @@ DASHEN_CURRENT_SEASON = 26
 DASHEN_HISTORY_START_SEASON = 15
 
 # ======================= OW Hero Leaderboard =============== #
-OW_HERO_LEADERBOARD_CN_SEASON = 4
+OW_HERO_LEADERBOARD_CN_SEASON = 6
 
 # ======================= Match Analysis ==================== #
 # 兼容 OpenAI 协议的服务地址，例如：

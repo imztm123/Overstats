@@ -1,6 +1,6 @@
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
 from .season_panels import (
-    build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, rank_panel_height, season_chip,
+    build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, mode_label, rank_panel_height, season_chip,
     season_glow, season_hero_columns, season_hero_height, season_map_wash, season_panel_height,
 )
 from ....constants.ranks import rank_info_score_to_strength, stadium_rank
@@ -470,17 +470,20 @@ def _classify_hero_average_band(current_value, ref):
 
 
 def _mode_label(match):
-    raw = str(match.get("gameMode") or match.get("_seasonSummaryMode") or "").lower()
-    if "sportfight" in raw:
+    label = mode_label(match)
+    if label == "角斗竞技":
         return "Comp Fight"
-    if "quickfight" in raw or "leisurefight" in raw:
+    if label == "角斗快速":
         return "Quick Fight"
-    if "sport" in raw:
+    if _is_comp(match):
         return "Competitive"
     return "Quick Play"
 
 
 def _is_comp(match):
+    label = mode_label(match)
+    if label != "模式未识别":
+        return label.startswith("竞技") or label == "角斗竞技"
     return "sport" in str(match.get("gameMode") or match.get("_seasonSummaryMode") or "").lower()
 
 
@@ -2131,11 +2134,11 @@ def _draw_overall_metrics(draw, rows, x, y, cell_w=150, row_h=86):
             draw.line((x,yy-10,x+cell_w*4-14,yy-10),fill=C.HAIRLINE,width=1)
 
 
-def _draw_activity_chart(draw, data, x, y, w, h):
+def _draw_activity_chart(draw, data, x, y, w, h, *, caption=None):
     palette=C.ACTIVITY_PALETTE
     weekly=data["weekly"]
     draw.text((x,y),"24小时游戏时间",font=_load_font(17,bold=True),fill=C.INK)
-    caption="7日累计 · 分层" if weekly else "本次对局"
+    caption=caption or ("7日累计 · 分层" if weekly else "本次对局")
     draw.text((x+w,y+3),caption,font=_load_font(12),fill=C.MUTED,anchor="ra")
     if weekly:
         for idx,(day,_) in enumerate(data["series"]):
@@ -2673,7 +2676,7 @@ def _build_data_king(detail_pairs, resolved_target):
     metric_rules = [
         ("伤害王", "heroDamage", 12000, "单场最高伤害"),
         ("治疗王", "cure", 10000, "单场最高治疗"),
-        ("承伤王", "resistDamage", 9000, "单场最高阻挡"),
+        ("阻挡王", "resistDamage", 9000, "单场最高阻挡"),
         ("收割王", "finalHit", 15, "单场最后一击"),
         ("单挑王", "soloKills", 5, "单场单杀"),
         ("推车王", "targetCompetingTime", 90, "单场夺点时间"),
